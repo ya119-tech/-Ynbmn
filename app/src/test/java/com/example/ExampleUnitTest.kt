@@ -1,0 +1,110 @@
+package com.example
+
+import com.example.core.calendar.JalaliDate
+import com.example.core.calendar.toPersianDigits
+import com.example.data.local.BlockStatus
+import com.example.data.local.BlockType
+import com.example.data.local.StudyBlockEntity
+import com.example.domain.ScheduleEngine
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.time.LocalDate
+
+class ExampleUnitTest {
+
+    @Test
+    fun jalali_conversion_and_leap_year_are_accurate() {
+        // 1405-01-01 = 2026-03-21
+        val nowruz1405 = JalaliDate.fromLocalDate(LocalDate.of(2026, 3, 21))
+        assertEquals(JalaliDate(1405, 1, 1), nowruz1405)
+        assertEquals("2026-03-21", nowruz1405.toIsoGregorian())
+
+        // 1403 was an Iranian leap year (Esfand had 30 days -> 2025-03-20)
+        assertTrue(JalaliDate.isLeapJalaliYear(1403))
+        assertEquals(30, JalaliDate.daysInMonth(1403, 12))
+        val esfand30 = JalaliDate(1403, 12, 30)
+        assertEquals(LocalDate.of(2025, 3, 20), esfand30.toLocalDate())
+        assertEquals(JalaliDate(1404, 1, 1), esfand30.plusDays(1))
+    }
+
+    @Test
+    fun persian_week_starts_saturday_and_ends_friday() {
+        // 2026-12-14 is Monday -> Saturday was 2026-12-12, Friday is 2026-12-18
+        val week = JalaliDate.weekDatesIso("2026-12-14")
+        assertEquals(7, week.size)
+        assertEquals("2026-12-12", week.first())
+        assertEquals("2026-12-18", week.last())
+        assertEquals(0, JalaliDate.fromIso(week.first()).persianDayOfWeekIndex())
+        assertEquals(6, JalaliDate.fromIso(week.last()).persianDayOfWeekIndex())
+        assertEquals("۱۲۳۴", 1234.toPersianDigits())
+    }
+
+    @Test
+    fun spaced_repetition_calculates_1_3_7_40_90_from_first_study_date() {
+        val block = StudyBlockEntity(
+            id = "blk1",
+            dateIso = "2026-02-20", // 1404-12-01 (crosses Esfand -> Farvardin -> Ordibehesht!)
+            sortOrder = 0,
+            startMinuteOfDay = 480,
+            durationMinutes = 60,
+            endMinuteOfDay = 540,
+            type = BlockType.STUDY,
+            subjectId = "sub_bio",
+            subjectName = "زیست",
+            subjectColorHex = 0xFF000000L,
+            topicTitle = "گفتار اول",
+            status = BlockStatus.COMPLETED
+        )
+        var schedule = ScheduleEngine.createInitialReviewSchedule("rev1", block)
+        assertEquals(1, schedule.currentStage)
+        assertEquals("2026-02-21", schedule.nextDueDateIso) // +1 day
+
+        schedule = ScheduleEngine.updateReviewStage(schedule, 1, completed = true, actionDateIso = "2026-02-22")
+        assertEquals(2, schedule.currentStage)
+        assertEquals("2026-02-23", schedule.nextDueDateIso) // +3 days from 2026-02-20, NOT from 02-22!
+
+        schedule = ScheduleEngine.updateReviewStage(schedule, 2, completed = true, actionDateIso = "2026-02-23")
+        assertEquals(3, schedule.currentStage)
+        assertEquals("2026-02-27", schedule.nextDueDateIso) // +7 days from 2026-02-20
+
+        schedule = ScheduleEngine.updateReviewStage(schedule, 3, completed = true, actionDateIso = "2026-02-27")
+        assertEquals(4, schedule.currentStage)
+        assertEquals("2026-04-01", schedule.nextDueDateIso) // +40 days from 2026-02-20
+
+        schedule = ScheduleEngine.updateReviewStage(schedule, 4, completed = true, actionDateIso = "2026-04-01")
+        assertEquals(5, schedule.currentStage)
+        assertEquals("2026-05-21", schedule.nextDueDateIso) // +90 days from 2026-02-20
+
+        schedule = ScheduleEngine.updateReviewStage(schedule, 5, completed = true, actionDateIso = "2026-05-21")
+        assertEquals(6, schedule.currentStage)
+        assertNull(schedule.nextDueDateIso)
+    }
+
+    @Test
+    fun overlap_and_ripple_shifting_work_correctly() {
+        val b1 = StudyBlockEntity(
+            id = "b1", dateIso = "2026-12-14", sortOrder = 0,
+            startMinuteOfDay = 480, durationMinutes = 60, endMinuteOfDay = 540,
+            type = BlockType.STUDY, subjectId = "s1", subjectName = "شیمی",
+            subjectColorHex = 1L, topicTitle = "اتم"
+        )
+        val b2 = StudyBlockEntity(
+            id = "b2", dateIso = "2026-12-14", sortOrder = 1,
+            startMinuteOfDay = 540, durationMinutes = 15, endMinuteOfDay = 555,
+            type = BlockType.BREAK, subjectId = null, subjectName = "استراحت ۱۵ دقیقه‌ای",
+            subjectColorHex = 2L, topicTitle = ""
+        )
+
+        assertTrue(ScheduleEngine.hasOverlap(listOf(b1, b2), 500, 560))
+        assertFalse(ScheduleEngine.hasOverlap(listOf(b1, b2), 555, 615))
+
+        // Expand b1 from 60 to 90 minutes -> b2 should shift by +30 min (570..585)
+        val rippled = ScheduleEngine.updateBlockAndRippleSubsequent(listOf(b1, b2), "b1", 480, 90)
+        assertEquals(570, rippled[0].endMinuteOfDay)
+        assertEquals(570, rippled[1].startMinuteOfDay)
+        assertEquals(585, rippled[1].endMinuteOfDay)
+    }
+}

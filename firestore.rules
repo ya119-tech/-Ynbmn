@@ -1,0 +1,213 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Hardened reusable helpers
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidServerTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidIsoDate(d) {
+      return d is string && d.size() == 10 && d.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidStageStatus(s) {
+      return s in ['PENDING', 'COMPLETED', 'MISSED'];
+    }
+
+    function isValidSubject(data, userId) {
+      return data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.colorHex is int &&
+             data.clientCreatedAtMillis is int &&
+             isValidServerTimestamp(data.createdAt) &&
+             isValidServerTimestamp(data.updatedAt);
+    }
+
+    function isValidStudyBlock(data, userId) {
+      return data.userId == userId &&
+             isValidIsoDate(data.dateIso) &&
+             data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 500 &&
+             data.startMinuteOfDay is int && data.startMinuteOfDay >= 0 && data.startMinuteOfDay < 1440 &&
+             data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 720 &&
+             data.endMinuteOfDay is int && data.endMinuteOfDay > data.startMinuteOfDay && data.endMinuteOfDay <= 1440 &&
+             data.type in ['STUDY', 'BREAK'] &&
+             (!('subjectId' in data) || (data.subjectId is string && data.subjectId.size() <= 128)) &&
+             data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 120 &&
+             data.subjectColorHex is int &&
+             data.topicTitle is string && data.topicTitle.size() <= 250 &&
+             data.notes is string && data.notes.size() <= 1500 &&
+             data.status in ['NOT_STARTED', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'] &&
+             data.reviewSession is bool &&
+             (!('reviewScheduleId' in data) || (data.reviewScheduleId is string && data.reviewScheduleId.size() <= 128)) &&
+             (!('reviewStage' in data) || (data.reviewStage is int && data.reviewStage >= 1 && data.reviewStage <= 5)) &&
+             (!('qualityRating' in data) || (data.qualityRating is int && data.qualityRating >= 1 && data.qualityRating <= 5)) &&
+             (!('completionProgressPercent' in data) || (data.completionProgressPercent is int && data.completionProgressPercent >= 0 && data.completionProgressPercent <= 100)) &&
+             data.updatedAtMillis is int &&
+             isValidServerTimestamp(data.createdAt) &&
+             isValidServerTimestamp(data.updatedAt);
+    }
+
+    function isValidStudiedTopicLog(data, userId) {
+      return data.userId == userId &&
+             data.blockId is string && data.blockId.size() >= 1 && data.blockId.size() <= 128 &&
+             isValidIsoDate(data.dateIso) &&
+             (!('subjectId' in data) || (data.subjectId is string && data.subjectId.size() <= 128)) &&
+             data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 120 &&
+             data.subjectColorHex is int &&
+             data.topicTitle is string && data.topicTitle.size() >= 1 && data.topicTitle.size() <= 250 &&
+             data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 720 &&
+             data.reviewLog is bool &&
+             (!('reviewStage' in data) || (data.reviewStage is int && data.reviewStage >= 1 && data.reviewStage <= 5)) &&
+             (!('qualityRating' in data) || (data.qualityRating is int && data.qualityRating >= 1 && data.qualityRating <= 5)) &&
+             (!('completionProgressPercent' in data) || (data.completionProgressPercent is int && data.completionProgressPercent >= 0 && data.completionProgressPercent <= 100)) &&
+             data.notes is string && data.notes.size() <= 1500 &&
+             data.studiedAtMillis is int &&
+             isValidServerTimestamp(data.createdAt) &&
+             isValidServerTimestamp(data.updatedAt);
+    }
+
+    function isValidReviewSchedule(data, userId) {
+      return data.userId == userId &&
+             data.sourceBlockId is string && data.sourceBlockId.size() >= 1 && data.sourceBlockId.size() <= 128 &&
+             (!('subjectId' in data) || (data.subjectId is string && data.subjectId.size() <= 128)) &&
+             data.subjectName is string && data.subjectName.size() >= 1 && data.subjectName.size() <= 120 &&
+             data.subjectColorHex is int &&
+             data.topicTitle is string && data.topicTitle.size() >= 1 && data.topicTitle.size() <= 250 &&
+             isValidIsoDate(data.firstStudyDateIso) &&
+             data.currentStage is int && data.currentStage >= 1 && data.currentStage <= 6 &&
+             (!('nextDueDateIso' in data) || isValidIsoDate(data.nextDueDateIso)) &&
+             isValidStageStatus(data.stage1Status) &&
+             (!('stage1DateIso' in data) || isValidIsoDate(data.stage1DateIso)) &&
+             isValidStageStatus(data.stage2Status) &&
+             (!('stage2DateIso' in data) || isValidIsoDate(data.stage2DateIso)) &&
+             isValidStageStatus(data.stage3Status) &&
+             (!('stage3DateIso' in data) || isValidIsoDate(data.stage3DateIso)) &&
+             isValidStageStatus(data.stage4Status) &&
+             (!('stage4DateIso' in data) || isValidIsoDate(data.stage4DateIso)) &&
+             isValidStageStatus(data.stage5Status) &&
+             (!('stage5DateIso' in data) || isValidIsoDate(data.stage5DateIso)) &&
+             data.historyLog is string && data.historyLog.size() <= 4000 &&
+             data.clientCreatedAtMillis is int &&
+             data.updatedAtMillis is int &&
+             isValidServerTimestamp(data.createdAt) &&
+             isValidServerTimestamp(data.updatedAt);
+    }
+
+    function isValidSyncMeta(data, userId) {
+      return data.userId == userId &&
+             data.studyDayStartMinute is int && data.studyDayStartMinute >= 0 && data.studyDayStartMinute < 1440 &&
+             data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 100 &&
+             data.blocksCount is int && data.blocksCount >= 0 &&
+             data.reviewsCount is int && data.reviewsCount >= 0 &&
+             data.logsCount is int && data.logsCount >= 0 &&
+             isValidServerTimestamp(data.createdAt) &&
+             isValidServerTimestamp(data.updatedAt);
+    }
+
+    match /users/{userId}/subjects/{subjectId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(subjectId);
+      allow create: if isOwner(userId) && isValidId(subjectId) &&
+                       incoming().keys().hasAll(['userId', 'name', 'colorHex', 'clientCreatedAtMillis', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'name', 'colorHex', 'clientCreatedAtMillis', 'createdAt', 'updatedAt']) &&
+                       isValidSubject(incoming(), userId);
+      allow update: if isOwner(userId) && isValidId(subjectId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().clientCreatedAtMillis == existing().clientCreatedAtMillis &&
+                       isValidSubject(incoming(), userId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'colorHex', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(subjectId);
+    }
+
+    match /users/{userId}/blocks/{blockId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(blockId);
+      allow create: if isOwner(userId) && isValidId(blockId) &&
+                       incoming().keys().hasAll(['userId', 'dateIso', 'sortOrder', 'startMinuteOfDay', 'durationMinutes', 'endMinuteOfDay', 'type', 'subjectName', 'subjectColorHex', 'topicTitle', 'notes', 'status', 'reviewSession', 'updatedAtMillis', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'dateIso', 'sortOrder', 'startMinuteOfDay', 'durationMinutes', 'endMinuteOfDay', 'type', 'subjectId', 'subjectName', 'subjectColorHex', 'topicTitle', 'notes', 'status', 'reviewSession', 'reviewScheduleId', 'reviewStage', 'qualityRating', 'completionProgressPercent', 'updatedAtMillis', 'createdAt', 'updatedAt']) &&
+                       isValidStudyBlock(incoming(), userId);
+      allow update: if isOwner(userId) && isValidId(blockId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidStudyBlock(incoming(), userId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['dateIso', 'sortOrder', 'startMinuteOfDay', 'durationMinutes', 'endMinuteOfDay', 'type', 'subjectId', 'subjectName', 'subjectColorHex', 'topicTitle', 'notes', 'status', 'reviewSession', 'reviewScheduleId', 'reviewStage', 'qualityRating', 'completionProgressPercent', 'updatedAtMillis', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(blockId);
+    }
+
+    match /users/{userId}/topic_logs/{logId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(logId);
+      allow create: if isOwner(userId) && isValidId(logId) &&
+                       incoming().keys().hasAll(['userId', 'blockId', 'dateIso', 'subjectName', 'subjectColorHex', 'topicTitle', 'durationMinutes', 'reviewLog', 'notes', 'studiedAtMillis', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'blockId', 'dateIso', 'subjectId', 'subjectName', 'subjectColorHex', 'topicTitle', 'durationMinutes', 'reviewLog', 'reviewStage', 'qualityRating', 'completionProgressPercent', 'notes', 'studiedAtMillis', 'createdAt', 'updatedAt']) &&
+                       isValidStudiedTopicLog(incoming(), userId);
+      allow update: if isOwner(userId) && isValidId(logId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().blockId == existing().blockId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidStudiedTopicLog(incoming(), userId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['subjectId', 'subjectName', 'subjectColorHex', 'topicTitle', 'durationMinutes', 'qualityRating', 'completionProgressPercent', 'notes', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(logId);
+    }
+
+    match /users/{userId}/reviews/{reviewId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(reviewId);
+      allow create: if isOwner(userId) && isValidId(reviewId) &&
+                       incoming().keys().hasAll(['userId', 'sourceBlockId', 'subjectName', 'subjectColorHex', 'topicTitle', 'firstStudyDateIso', 'currentStage', 'stage1Status', 'stage2Status', 'stage3Status', 'stage4Status', 'stage5Status', 'historyLog', 'clientCreatedAtMillis', 'updatedAtMillis', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'sourceBlockId', 'subjectId', 'subjectName', 'subjectColorHex', 'topicTitle', 'firstStudyDateIso', 'currentStage', 'nextDueDateIso', 'stage1Status', 'stage1DateIso', 'stage2Status', 'stage2DateIso', 'stage3Status', 'stage3DateIso', 'stage4Status', 'stage4DateIso', 'stage5Status', 'stage5DateIso', 'historyLog', 'clientCreatedAtMillis', 'updatedAtMillis', 'createdAt', 'updatedAt']) &&
+                       isValidReviewSchedule(incoming(), userId);
+      allow update: if isOwner(userId) && isValidId(reviewId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().sourceBlockId == existing().sourceBlockId &&
+                       incoming().firstStudyDateIso == existing().firstStudyDateIso &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().clientCreatedAtMillis == existing().clientCreatedAtMillis &&
+                       isValidReviewSchedule(incoming(), userId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['subjectId', 'subjectName', 'subjectColorHex', 'topicTitle', 'currentStage', 'nextDueDateIso', 'stage1Status', 'stage1DateIso', 'stage2Status', 'stage2DateIso', 'stage3Status', 'stage3DateIso', 'stage4Status', 'stage4DateIso', 'stage5Status', 'stage5DateIso', 'historyLog', 'updatedAtMillis', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(reviewId);
+    }
+
+    match /users/{userId}/sync_meta/{metaId} {
+      allow list: if isOwner(userId);
+      allow get: if isOwner(userId) && isValidId(metaId);
+      allow create: if isOwner(userId) && isValidId(metaId) &&
+                       incoming().keys().hasAll(['userId', 'studyDayStartMinute', 'deviceLabel', 'blocksCount', 'reviewsCount', 'logsCount', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'studyDayStartMinute', 'deviceLabel', 'blocksCount', 'reviewsCount', 'logsCount', 'createdAt', 'updatedAt']) &&
+                       isValidSyncMeta(incoming(), userId);
+      allow update: if isOwner(userId) && isValidId(metaId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidSyncMeta(incoming(), userId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['studyDayStartMinute', 'deviceLabel', 'blocksCount', 'reviewsCount', 'logsCount', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(metaId);
+    }
+  }
+}

@@ -1,0 +1,141 @@
+{
+  "entities": {
+    "Subject": {
+      "title": "Subject",
+      "description": "User-defined study subject with display name and accent color.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "name": { "type": "string", "description": "Subject name in Persian or user language" },
+        "colorHex": { "type": "integer", "description": "ARGB hex color value" },
+        "clientCreatedAtMillis": { "type": "integer", "description": "Local creation epoch millis" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["userId", "name", "colorHex", "clientCreatedAtMillis", "createdAt", "updatedAt"]
+    },
+    "StudyBlock": {
+      "title": "StudyBlock",
+      "description": "A planned study or break time block on a specific calendar date.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID" },
+        "dateIso": { "type": "string", "description": "Standard YYYY-MM-DD date key" },
+        "sortOrder": { "type": "integer", "description": "Ordering index within the day" },
+        "startMinuteOfDay": { "type": "integer", "description": "Start minute 0..1439" },
+        "durationMinutes": { "type": "integer", "description": "Duration in minutes" },
+        "endMinuteOfDay": { "type": "integer", "description": "End minute 1..1440" },
+        "type": { "type": "string", "enum": ["STUDY", "BREAK"] },
+        "subjectId": { "type": "string", "description": "Optional subject reference ID" },
+        "subjectName": { "type": "string", "description": "Subject or break title" },
+        "subjectColorHex": { "type": "integer" },
+        "topicTitle": { "type": "string" },
+        "notes": { "type": "string" },
+        "status": { "type": "string", "enum": ["NOT_STARTED", "IN_PROGRESS", "COMPLETED", "CANCELLED"] },
+        "reviewSession": { "type": "boolean" },
+        "reviewScheduleId": { "type": "string" },
+        "reviewStage": { "type": "integer" },
+        "qualityRating": { "type": "integer" },
+        "completionProgressPercent": { "type": "integer" },
+        "updatedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "dateIso", "sortOrder", "startMinuteOfDay", "durationMinutes", "endMinuteOfDay", "type", "subjectName", "subjectColorHex", "topicTitle", "notes", "status", "reviewSession", "updatedAtMillis", "createdAt", "updatedAt"]
+    },
+    "StudiedTopicLog": {
+      "title": "StudiedTopicLog",
+      "description": "Automatically recorded studied topic log entry.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "blockId": { "type": "string" },
+        "dateIso": { "type": "string" },
+        "subjectId": { "type": "string" },
+        "subjectName": { "type": "string" },
+        "subjectColorHex": { "type": "integer" },
+        "topicTitle": { "type": "string" },
+        "durationMinutes": { "type": "integer" },
+        "reviewLog": { "type": "boolean" },
+        "reviewStage": { "type": "integer" },
+        "qualityRating": { "type": "integer" },
+        "completionProgressPercent": { "type": "integer" },
+        "notes": { "type": "string" },
+        "studiedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "blockId", "dateIso", "subjectName", "subjectColorHex", "topicTitle", "durationMinutes", "reviewLog", "notes", "studiedAtMillis", "createdAt", "updatedAt"]
+    },
+    "ReviewSchedule": {
+      "title": "ReviewSchedule",
+      "description": "Spaced repetition review cycle (1, 3, 7, 40, 90 days from firstStudyDateIso).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "sourceBlockId": { "type": "string" },
+        "subjectId": { "type": "string" },
+        "subjectName": { "type": "string" },
+        "subjectColorHex": { "type": "integer" },
+        "topicTitle": { "type": "string" },
+        "firstStudyDateIso": { "type": "string" },
+        "currentStage": { "type": "integer" },
+        "nextDueDateIso": { "type": "string" },
+        "stage1Status": { "type": "string", "enum": ["PENDING", "COMPLETED", "MISSED"] },
+        "stage1DateIso": { "type": "string" },
+        "stage2Status": { "type": "string", "enum": ["PENDING", "COMPLETED", "MISSED"] },
+        "stage2DateIso": { "type": "string" },
+        "stage3Status": { "type": "string", "enum": ["PENDING", "COMPLETED", "MISSED"] },
+        "stage3DateIso": { "type": "string" },
+        "stage4Status": { "type": "string", "enum": ["PENDING", "COMPLETED", "MISSED"] },
+        "stage4DateIso": { "type": "string" },
+        "stage5Status": { "type": "string", "enum": ["PENDING", "COMPLETED", "MISSED"] },
+        "stage5DateIso": { "type": "string" },
+        "historyLog": { "type": "string" },
+        "clientCreatedAtMillis": { "type": "integer" },
+        "updatedAtMillis": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "sourceBlockId", "subjectName", "subjectColorHex", "topicTitle", "firstStudyDateIso", "currentStage", "stage1Status", "stage2Status", "stage3Status", "stage4Status", "stage5Status", "historyLog", "clientCreatedAtMillis", "updatedAtMillis", "createdAt", "updatedAt"]
+    },
+    "SyncMeta": {
+      "title": "SyncMeta",
+      "description": "Cloud backup metadata and user preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "studyDayStartMinute": { "type": "integer" },
+        "deviceLabel": { "type": "string" },
+        "blocksCount": { "type": "integer" },
+        "reviewsCount": { "type": "integer" },
+        "logsCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "studyDayStartMinute", "deviceLabel", "blocksCount", "reviewsCount", "logsCount", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/subjects/{subjectId}": {
+      "schema": { "$ref": "#/entities/Subject" },
+      "description": "User's study subjects"
+    },
+    "/users/{userId}/blocks/{blockId}": {
+      "schema": { "$ref": "#/entities/StudyBlock" },
+      "description": "User's daily and weekly study/break blocks"
+    },
+    "/users/{userId}/topic_logs/{logId}": {
+      "schema": { "$ref": "#/entities/StudiedTopicLog" },
+      "description": "User's studied topic history logs"
+    },
+    "/users/{userId}/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/ReviewSchedule" },
+      "description": "User's spaced repetition review schedules"
+    },
+    "/users/{userId}/sync_meta/{metaId}": {
+      "schema": { "$ref": "#/entities/SyncMeta" },
+      "description": "User's cloud sync metadata and settings"
+    }
+  }
+}

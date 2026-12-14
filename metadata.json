@@ -1,0 +1,6 @@
+{
+  "name": "Plan",
+  "description": "برنامه‌ریزی روزانه و هفتگی مطالعه با تقویم شمسی، تایمر هوشمند، مرور فاصله‌دار و همگام‌سازی ابری",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
