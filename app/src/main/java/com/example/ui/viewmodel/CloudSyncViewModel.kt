@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.cloud.CloudSyncMeta
 import com.example.cloud.CloudSyncRepository
+import com.example.cloud.GoogleAuthHelper
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,7 +37,7 @@ class CloudSyncViewModel(
             if (firestoreError == null && error is CancellationException) throw error
             val rootError = firestoreError ?: error
             Log.w("CloudSyncVM", "Error observing cloud sync meta", rootError)
-            emit(CloudMetaUiState.Error(rootError.localizedMessage ?: "خطا در ارتباط با فضای ابری"))
+            emit(CloudMetaUiState.Error(GoogleAuthHelper.formatGoogleAuthError(rootError)))
         }
         .stateIn(
             scope = viewModelScope,
@@ -61,7 +62,7 @@ class CloudSyncViewModel(
                         "پشتیبان ابری با موفقیت ذخیره شد (${res.syncedBlocks} فعالیت، ${res.syncedReviews} مرور)."
                 }
                 .onFailure { err ->
-                    _statusMessage.value = err.localizedMessage ?: "خطا در ذخیره پشتیبان ابری"
+                    _statusMessage.value = GoogleAuthHelper.formatGoogleAuthError(err)
                 }
             _isSyncing.value = false
         }
@@ -78,7 +79,7 @@ class CloudSyncViewModel(
                         "بازیابی از ابر انجام شد (${res.syncedBlocks} فعالیت، ${res.syncedReviews} مرور)."
                 }
                 .onFailure { err ->
-                    _statusMessage.value = err.localizedMessage ?: "خطا در بازیابی از ابر"
+                    _statusMessage.value = GoogleAuthHelper.formatGoogleAuthError(err)
                 }
             _isSyncing.value = false
         }

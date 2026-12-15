@@ -2,8 +2,63 @@ package com.example.core.calendar
 
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import java.time.temporal.ChronoUnit
+
+enum class ClockSyncMode(val label: String) {
+    DEVICE("ساعت گوشی"),
+    TEHRAN("ساعت رسمی تهران")
+}
+
+object ClockHelper {
+    private val tehranZone: ZoneId = ZoneId.of("Asia/Tehran")
+
+    fun zoneId(mode: ClockSyncMode): ZoneId = when (mode) {
+        ClockSyncMode.DEVICE -> ZoneId.systemDefault()
+        ClockSyncMode.TEHRAN -> tehranZone
+    }
+
+    fun currentZonedDateTime(
+        mode: ClockSyncMode,
+        nowMillis: Long = System.currentTimeMillis()
+    ): ZonedDateTime = Instant.ofEpochMilli(nowMillis).atZone(zoneId(mode))
+
+    fun currentIsoDate(
+        mode: ClockSyncMode,
+        nowMillis: Long = System.currentTimeMillis()
+    ): String = currentZonedDateTime(mode, nowMillis).toLocalDate().toString()
+
+    fun currentMinuteOfDay(
+        mode: ClockSyncMode,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Int {
+        val t = currentZonedDateTime(mode, nowMillis).toLocalTime()
+        return t.hour * 60 + t.minute
+    }
+
+    fun formatCurrentClock(
+        mode: ClockSyncMode,
+        nowMillis: Long = System.currentTimeMillis(),
+        includeSeconds: Boolean = false
+    ): String {
+        val t = currentZonedDateTime(mode, nowMillis).toLocalTime()
+        val base = if (includeSeconds) {
+            "%02d:%02d:%02d".format(t.hour, t.minute, t.second)
+        } else {
+            "%02d:%02d".format(t.hour, t.minute)
+        }
+        return base.toPersianDigits()
+    }
+
+    fun toEpochMillis(dateIso: String, minuteOfDay: Int, mode: ClockSyncMode): Long {
+        val safeMinute = minuteOfDay.coerceIn(0, 1439)
+        val date = LocalDate.parse(dateIso)
+        val time = LocalTime.of(safeMinute / 60, safeMinute % 60)
+        return date.atTime(time).atZone(zoneId(mode)).toInstant().toEpochMilli()
+    }
+}
 
 /**
  * Pure Kotlin Iranian Solar Hijri (Jalali / Shamsi) calendar utility.

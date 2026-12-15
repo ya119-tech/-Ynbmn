@@ -2,6 +2,8 @@ package com.example.ui.viewmodel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.core.calendar.ClockHelper
+import com.example.core.calendar.ClockSyncMode
 import com.example.core.calendar.JalaliDate
 import com.example.data.local.BlockStatus
 import com.example.data.local.ReviewScheduleEntity
@@ -11,6 +13,7 @@ import com.example.data.local.SubjectEntity
 import com.example.data.preferences.PersistedTimerState
 import com.example.data.preferences.UserSettings
 import com.example.domain.StudyRepository
+import com.example.timer.TimerCompletedEvent
 import com.example.timer.TimerController
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.delay
@@ -41,8 +44,10 @@ class PlanViewModel(
     private val _snackbarMessages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val snackbarMessages = _snackbarMessages.asSharedFlow()
 
-    private val _completedPromptBlock = MutableStateFlow<StudyBlockEntity?>(null)
-    val completedPromptBlock: StateFlow<StudyBlockEntity?> = _completedPromptBlock.asStateFlow()
+    private val _completedEvent = MutableStateFlow<TimerCompletedEvent?>(null)
+    val completedEvent: StateFlow<TimerCompletedEvent?> = _completedEvent.asStateFlow()
+
+    val pendingStartAlarmBlock: StateFlow<StudyBlockEntity?> = timerController.pendingStartAlarmBlock
 
     private val _selectedHomeDateIso = MutableStateFlow(JalaliDate.todayIso())
     val selectedHomeDateIso: StateFlow<String> = _selectedHomeDateIso.asStateFlow()
@@ -87,6 +92,17 @@ class PlanViewModel(
         }
     }
 
+    val currentClockLabel: StateFlow<String> = combine(
+        settings,
+        clockTickerFlow
+    ) { userSettings, nowMillis ->
+        ClockHelper.formatCurrentClock(userSettings.clockSyncMode, nowMillis, includeSeconds = false)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        ClockHelper.formatCurrentClock(ClockSyncMode.DEVICE)
+    )
+
     val activeTimerState: StateFlow<ActiveTimerUiState?> = combine(
         activeBlock,
         repository.timerStateFlow,
@@ -98,7 +114,15 @@ class PlanViewModel(
     init {
         viewModelScope.launch {
             timerController.completedEvents.collect { event ->
-                _completedPromptBlock.value = event.block
+                _completedEvent.value = event
+            }
+        }
+        // Periodically check exact wall-clock start alarms while foregrounded
+        viewModelScope.launch {
+            timerController.syncScheduledStartAlarms()
+            while (true) {
+                timerController.checkDueStartAlarms(System.currentTimeMillis())
+                delay(2_000L)
             }
         }
     }
@@ -134,16 +158,45 @@ class PlanViewModel(
         )
     }
 
+    fun openStartAlarmFromNotification(blockId: String) {
+        viewModelScope.launch {
+            timerController.openStartAlarmPromptIfWaiting(blockId)
+        }
+    }
+
+    fun confirmStartAlarm(blockId: String) {
+        viewModelScope.launch {
+            timerController.confirmAndStartBlockFromAlarm(blockId)
+                .onFailure { err ->
+                    _snackbarMessages.tryEmit(err.message ?: "امکان شروع تایمر وجود ندارد")
+                }
+        }
+    }
+
+    fun snoozeStartAlarm(blockId: String) {
+        viewModelScope.launch {
+            timerController.snoozeBlockStartAlarm(blockId, 5)
+            _snackbarMessages.tryEmit("آلارم ۵ دقیقه به تعویق افتاد.")
+        }
+    }
+
+    fun dismissStartAlarm(blockId: String) {
+        viewModelScope.launch {
+            timerController.dismissStartAlarm(blockId)
+        }
+    }
+
     fun selectHomeDate(isoDate: String) {
         _selectedHomeDateIso.value = isoDate
     }
 
     fun selectTodayHome() {
-        _selectedHomeDateIso.value = JalaliDate.todayIso()
+        _selectedHomeDateIso.value = ClockHelper.currentIsoDate(settings.value.clockSyncMode)
     }
 
     fun selectTomorrowHome() {
-        _selectedHomeDateIso.value = JalaliDate.plusDaysIso(JalaliDate.todayIso(), 1)
+        val today = ClockHelper.currentIsoDate(settings.value.clockSyncMode)
+        _selectedHomeDateIso.value = JalaliDate.plusDaysIso(today, 1)
     }
 
     fun shiftWeek(offsetWeeks: Int) {
@@ -176,7 +229,8 @@ class PlanViewModel(
                 topicTitle = topicTitle,
                 notes = notes
             ).onSuccess {
-                _snackbarMessages.tryEmit("باکس مطالعه «${subject.name}» اضافه شد.")
+                timerController.syncScheduledStartAlarms()
+                _snackbarMessages.tryEmit("باکس مطالعه «${subject.name}» اضافه و آلارم زمان‌بندی شد.")
             }.onFailure { err ->
                 _snackbarMessages.tryEmit(err.message ?: "خطا در افزودن باکس مطالعه")
             }
@@ -187,6 +241,7 @@ class PlanViewModel(
         viewModelScope.launch {
             repository.addQuickBreakBlock(dateIso, durationMinutes)
                 .onSuccess {
+                    timerController.syncScheduledStartAlarms()
                     _snackbarMessages.tryEmit("باکس استراحت ${durationMinutes} دقیقه‌ای اضافه شد.")
                 }
                 .onFailure { err ->
@@ -212,7 +267,8 @@ class PlanViewModel(
                 topicTitle = topicTitle,
                 notes = notes
             ).onSuccess {
-                _snackbarMessages.tryEmit("باکس به‌روزرسانی شد و زمان‌های بعدی تنظیم گردید.")
+                timerController.syncScheduledStartAlarms()
+                _snackbarMessages.tryEmit("باکس به‌روزرسانی شد و آلارم‌های بعدی تنظیم گردید.")
             }.onFailure { err ->
                 _snackbarMessages.tryEmit(err.message ?: "خطا در ویرایش باکس")
             }
@@ -222,6 +278,7 @@ class PlanViewModel(
     fun reorderBlocks(dateIso: String, newOrder: List<StudyBlockEntity>) {
         viewModelScope.launch {
             repository.reorderBlocks(dateIso, newOrder)
+            timerController.syncScheduledStartAlarms()
         }
     }
 
@@ -231,6 +288,7 @@ class PlanViewModel(
                 timerController.cancelTimer(blockId)
             }
             repository.deleteBlock(blockId)
+            timerController.syncScheduledStartAlarms()
             _snackbarMessages.tryEmit("باکس حذف شد.")
         }
     }
@@ -270,14 +328,37 @@ class PlanViewModel(
     }
 
     fun dismissCompletedPrompt() {
-        _completedPromptBlock.value = null
+        timerController.stopAlarmSound()
+        _completedEvent.value = null
     }
 
     fun saveCompletionFeedback(blockId: String, quality: Int?, progress: Int?, notes: String) {
         viewModelScope.launch {
+            timerController.stopAlarmSound()
             repository.saveCompletionFeedback(blockId, quality, progress, notes)
-            _completedPromptBlock.value = null
+            _completedEvent.value = null
             _snackbarMessages.tryEmit("بازخورد مطالعه با موفقیت ذخیره شد.")
+        }
+    }
+
+    fun confirmCompletedAndStartNext(
+        completedBlockId: String,
+        quality: Int?,
+        progress: Int?,
+        notes: String,
+        nextBlockId: String
+    ) {
+        viewModelScope.launch {
+            timerController.stopAlarmSound()
+            val completedBlock = _completedEvent.value?.block
+            if (completedBlock != null && completedBlock.type == com.example.data.local.BlockType.STUDY) {
+                repository.saveCompletionFeedback(completedBlockId, quality, progress, notes)
+            }
+            _completedEvent.value = null
+            timerController.confirmAndStartBlockFromAlarm(nextBlockId)
+                .onFailure { err ->
+                    _snackbarMessages.tryEmit(err.message ?: "امکان شروع فعالیت بعدی وجود ندارد")
+                }
         }
     }
 
@@ -285,6 +366,7 @@ class PlanViewModel(
         viewModelScope.launch {
             repository.copyDaySchedule(sourceIso, targetIso)
                 .onSuccess { count ->
+                    timerController.syncScheduledStartAlarms()
                     _snackbarMessages.tryEmit("$count فعالیت به تاریخ انتخاب‌شده کپی شد.")
                 }
                 .onFailure { err ->
@@ -297,6 +379,7 @@ class PlanViewModel(
         viewModelScope.launch {
             repository.moveIncompleteToTomorrow(sourceIso)
                 .onSuccess { count ->
+                    timerController.syncScheduledStartAlarms()
                     _snackbarMessages.tryEmit("$count فعالیت انجام‌نشده به فردا منتقل شد.")
                 }
                 .onFailure { err ->
@@ -307,8 +390,10 @@ class PlanViewModel(
 
     fun addSuggestedReviewToToday(review: ReviewScheduleEntity) {
         viewModelScope.launch {
-            repository.addSuggestedReviewToToday(review)
+            val today = ClockHelper.currentIsoDate(settings.value.clockSyncMode)
+            repository.addSuggestedReviewToToday(review, today)
                 .onSuccess {
+                    timerController.syncScheduledStartAlarms()
                     _snackbarMessages.tryEmit("مرور «${review.topicTitle}» به برنامه امروز اضافه شد.")
                 }
                 .onFailure { err ->
@@ -373,12 +458,28 @@ class PlanViewModel(
         viewModelScope.launch { repository.setVibrationEnabled(enabled) }
     }
 
+    fun setClockSyncMode(mode: ClockSyncMode) {
+        viewModelScope.launch {
+            repository.setClockSyncMode(mode)
+            timerController.syncScheduledStartAlarms()
+            _snackbarMessages.tryEmit("منبع ساعت به «${mode.label}» تغییر یافت و آلارم‌ها همگام شدند.")
+        }
+    }
+
+    fun setAlarmSound(uri: String?, title: String) {
+        viewModelScope.launch {
+            repository.setAlarmSound(uri, title)
+            _snackbarMessages.tryEmit("آهنگ آلارم روی «$title» تنظیم شد.")
+        }
+    }
+
     suspend fun exportBackupJson(): String = repository.exportBackupJson()
 
     fun importBackupJson(jsonText: String) {
         viewModelScope.launch {
             repository.importBackupJson(jsonText)
                 .onSuccess { count ->
+                    timerController.syncScheduledStartAlarms()
                     _snackbarMessages.tryEmit("نسخه پشتیبان با موفقیت بازیابی شد ($count مورد).")
                 }
                 .onFailure { err ->

@@ -147,7 +147,35 @@ object GoogleAuthHelper {
                 throw e
             } catch (e: Exception) {
                 Log.e("Auth", "Google Sign-In failed", e)
-                onAuthError(e.localizedMessage ?: "خطا در ورود با حساب گوگل")
+                onAuthError(formatGoogleAuthError(e))
+            }
+        }
+    }
+
+    fun formatGoogleAuthError(error: Throwable): String {
+        val raw = buildString {
+            append(error.message.orEmpty())
+            append(' ')
+            append(error.cause?.message.orEmpty())
+        }
+        val lower = raw.lowercase()
+        return when {
+            "403" in lower || "verifyassertion" in lower || "forbidden" in lower || "<html" in lower -> {
+                "سرویس احراز هویت گوگل/فایربیس با خطای ۴۰۳ مواجه شد. اگر از داخل ایران متصل هستید، برای ورود با گوگل و پشتیبان‌گیری ابری لازم است فیلترشکن (VPN) روشن باشد؛ همچنین در همین صفحه می‌توانید بدون نیاز به اینترنت از «پشتیبان‌گیری آفلاین (فایل JSON)» استفاده کنید."
+            }
+            "nocredential" in lower || "no credential" in lower -> {
+                "حساب گوگل آماده‌ای روی دستگاه یافت نشد. اتصال اینترنت (و در صورت نیاز VPN) و حساب گوگل تنظیمات گوشی را بررسی کنید."
+            }
+            "network" in lower || "unknownhost" in lower || "timeout" in lower || "unable to resolve host" in lower -> {
+                "خطا در اتصال به سرور گوگل. لطفاً اینترنت و در صورت نیاز فیلترشکن (VPN) را بررسی کنید."
+            }
+            else -> {
+                val stripped = raw.replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim()
+                if (stripped.isBlank() || stripped.length > 220) {
+                    "خطا در ورود با حساب گوگل. لطفاً اتصال اینترنت (یا VPN) را بررسی کرده و دوباره تلاش کنید."
+                } else {
+                    stripped
+                }
             }
         }
     }

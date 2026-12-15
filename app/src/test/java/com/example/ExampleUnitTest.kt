@@ -1,17 +1,23 @@
 package com.example
 
+import com.example.cloud.GoogleAuthHelper
+import com.example.core.calendar.ClockHelper
+import com.example.core.calendar.ClockSyncMode
 import com.example.core.calendar.JalaliDate
 import com.example.core.calendar.toPersianDigits
 import com.example.data.local.BlockStatus
 import com.example.data.local.BlockType
 import com.example.data.local.StudyBlockEntity
 import com.example.domain.ScheduleEngine
+import com.example.timer.TimerController
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 
 class ExampleUnitTest {
 
@@ -107,4 +113,69 @@ class ExampleUnitTest {
         assertEquals(570, rippled[1].startMinuteOfDay)
         assertEquals(585, rippled[1].endMinuteOfDay)
     }
+
+    @Test
+    fun clock_helper_syncs_tehran_and_device_wall_clock_accurately() {
+        // 2026-12-14 10:30:00 UTC = 14:00:00 in Asia/Tehran (+03:30)
+        val millis = Instant.parse("2026-12-14T10:30:00Z").toEpochMilli()
+        assertEquals("2026-12-14", ClockHelper.currentIsoDate(ClockSyncMode.TEHRAN, millis))
+        assertEquals(14 * 60, ClockHelper.currentMinuteOfDay(ClockSyncMode.TEHRAN, millis))
+        assertEquals("۱۴:۰۰", ClockHelper.formatCurrentClock(ClockSyncMode.TEHRAN, millis))
+        assertEquals(millis, ClockHelper.toEpochMillis("2026-12-14", 14 * 60, ClockSyncMode.TEHRAN))
+        assertEquals(ZoneId.systemDefault(), ClockHelper.zoneId(ClockSyncMode.DEVICE))
+    }
+
+    @Test
+    fun google_auth_error_formatter_strips_html_403_and_explains_vpn_and_offline_backup() {
+        val rawHtmlError = Exception(
+            """
+            <meta name="viewport" content="initial-scale=1">
+            <title>Error 403 (Forbidden)!!1</title>
+            <p><b>403.</b> <ins>That's an error.</ins>
+            <p>Your client does not have permission to get URL <code>/identitytoolkit/v3/relyingparty/verifyAssertion</code> from this server.
+            """.trimIndent()
+        )
+        val formatted = GoogleAuthHelper.formatGoogleAuthError(rawHtmlError)
+        assertFalse(formatted.contains("<title>"))
+        assertFalse(formatted.contains("<p>"))
+        assertFalse(formatted.contains("verifyAssertion"))
+        assertTrue(formatted.contains("۴۰۳"))
+        assertTrue(formatted.contains("VPN"))
+        assertTrue(formatted.contains("آفلاین"))
+
+        val noCredFormatted = GoogleAuthHelper.formatGoogleAuthError(Exception("NoCredentialException: No credentials available"))
+        assertTrue(noCredFormatted.contains("حساب گوگل"))
+    }
+
+    @Test
+    fun find_next_pending_block_returns_sequential_not_started_block() {
+        val completed = StudyBlockEntity(
+            id = "b1", dateIso = "2026-12-14", sortOrder = 0,
+            startMinuteOfDay = 480, durationMinutes = 60, endMinuteOfDay = 540,
+            type = BlockType.STUDY, subjectId = "s1", subjectName = "ریاضی",
+            subjectColorHex = 1L, topicTitle = "تابع", status = BlockStatus.COMPLETED
+        )
+        val cancelled = StudyBlockEntity(
+            id = "b2", dateIso = "2026-12-14", sortOrder = 1,
+            startMinuteOfDay = 540, durationMinutes = 15, endMinuteOfDay = 555,
+            type = BlockType.BREAK, subjectId = null, subjectName = "استراحت",
+            subjectColorHex = 2L, topicTitle = "", status = BlockStatus.CANCELLED
+        )
+        val nextBreak = StudyBlockEntity(
+            id = "b3", dateIso = "2026-12-14", sortOrder = 2,
+            startMinuteOfDay = 555, durationMinutes = 15, endMinuteOfDay = 570,
+            type = BlockType.BREAK, subjectId = null, subjectName = "استراحت",
+            subjectColorHex = 2L, topicTitle = "", status = BlockStatus.NOT_STARTED
+        )
+        val nextStudy = StudyBlockEntity(
+            id = "b4", dateIso = "2026-12-14", sortOrder = 3,
+            startMinuteOfDay = 570, durationMinutes = 60, endMinuteOfDay = 630,
+            type = BlockType.STUDY, subjectId = "s2", subjectName = "فیزیک",
+            subjectColorHex = 3L, topicTitle = "سینماتیک", status = BlockStatus.NOT_STARTED
+        )
+
+        val picked = TimerController.findNextPendingBlock(listOf(completed, cancelled, nextBreak, nextStudy), completed)
+        assertEquals("b3", picked?.id)
+    }
 }
+

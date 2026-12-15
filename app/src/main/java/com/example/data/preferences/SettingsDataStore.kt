@@ -8,7 +8,10 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.core.calendar.ClockSyncMode
+import com.example.data.local.StudyBlockEntity
 import com.example.ui.theme.ThemeMode
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -21,8 +24,15 @@ data class UserSettings(
     val studyDayStartMinute: Int = 8 * 60, // 08:00
     val soundEnabled: Boolean = true,
     val vibrationEnabled: Boolean = true,
-    val lastCloudSyncMillis: Long? = null
-)
+    val lastCloudSyncMillis: Long? = null,
+    val clockSyncMode: ClockSyncMode = ClockSyncMode.DEVICE,
+    val alarmSoundUri: String? = null,
+    val alarmSoundTitle: String = DEFAULT_ALARM_SOUND_TITLE
+) {
+    companion object {
+        const val DEFAULT_ALARM_SOUND_TITLE = "زنگ پیش‌فرض آلارم گوشی"
+    }
+}
 
 data class PersistedTimerState(
     val blockId: String? = null,
@@ -39,22 +49,34 @@ class SettingsDataStore(private val context: Context) {
         val SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
         val VIBRATION_ENABLED = booleanPreferencesKey("vibration_enabled")
         val LAST_CLOUD_SYNC = longPreferencesKey("last_cloud_sync")
+        val CLOCK_SYNC_MODE = stringPreferencesKey("clock_sync_mode")
+        val ALARM_SOUND_URI = stringPreferencesKey("alarm_sound_uri")
+        val ALARM_SOUND_TITLE = stringPreferencesKey("alarm_sound_title")
 
         val ACTIVE_TIMER_BLOCK_ID = stringPreferencesKey("active_timer_block_id")
         val ACTIVE_TIMER_END_EPOCH = longPreferencesKey("active_timer_end_epoch")
         val ACTIVE_TIMER_PAUSED_REMAINING = longPreferencesKey("active_timer_paused_remaining")
         val ACTIVE_TIMER_IS_PAUSED = booleanPreferencesKey("active_timer_is_paused")
+
+        val PENDING_START_ALARM_BLOCK_ID = stringPreferencesKey("pending_start_alarm_block_id")
+        val PENDING_START_ALARM_AT = longPreferencesKey("pending_start_alarm_at")
+        val ACKNOWLEDGED_START_ALARM_KEYS = stringSetPreferencesKey("acknowledged_start_alarm_keys")
     }
 
     val settingsFlow: Flow<UserSettings> = context.planPrefsDataStore.data.map { prefs ->
         val themeRaw = prefs[Keys.THEME_MODE] ?: ThemeMode.SYSTEM.name
         val theme = enumValues<ThemeMode>().firstOrNull { it.name == themeRaw } ?: ThemeMode.SYSTEM
+        val clockRaw = prefs[Keys.CLOCK_SYNC_MODE] ?: ClockSyncMode.DEVICE.name
+        val clockMode = enumValues<ClockSyncMode>().firstOrNull { it.name == clockRaw } ?: ClockSyncMode.DEVICE
         UserSettings(
             themeMode = theme,
             studyDayStartMinute = prefs[Keys.STUDY_DAY_START_MINUTE] ?: (8 * 60),
             soundEnabled = prefs[Keys.SOUND_ENABLED] ?: true,
             vibrationEnabled = prefs[Keys.VIBRATION_ENABLED] ?: true,
-            lastCloudSyncMillis = prefs[Keys.LAST_CLOUD_SYNC]
+            lastCloudSyncMillis = prefs[Keys.LAST_CLOUD_SYNC],
+            clockSyncMode = clockMode,
+            alarmSoundUri = prefs[Keys.ALARM_SOUND_URI],
+            alarmSoundTitle = prefs[Keys.ALARM_SOUND_TITLE] ?: UserSettings.DEFAULT_ALARM_SOUND_TITLE
         )
     }
 
@@ -93,6 +115,22 @@ class SettingsDataStore(private val context: Context) {
         context.planPrefsDataStore.edit { it[Keys.LAST_CLOUD_SYNC] = timestamp }
     }
 
+    suspend fun setClockSyncMode(mode: ClockSyncMode) {
+        context.planPrefsDataStore.edit { it[Keys.CLOCK_SYNC_MODE] = mode.name }
+    }
+
+    suspend fun setAlarmSound(uri: String?, title: String) {
+        context.planPrefsDataStore.edit {
+            if (uri.isNullOrBlank()) {
+                it.remove(Keys.ALARM_SOUND_URI)
+                it[Keys.ALARM_SOUND_TITLE] = UserSettings.DEFAULT_ALARM_SOUND_TITLE
+            } else {
+                it[Keys.ALARM_SOUND_URI] = uri
+                it[Keys.ALARM_SOUND_TITLE] = title.ifBlank { "زنگ انتخابی دستگاه" }
+            }
+        }
+    }
+
     suspend fun saveRunningTimer(blockId: String, endEpochMillis: Long) {
         context.planPrefsDataStore.edit {
             it[Keys.ACTIVE_TIMER_BLOCK_ID] = blockId
@@ -118,5 +156,49 @@ class SettingsDataStore(private val context: Context) {
             it.remove(Keys.ACTIVE_TIMER_PAUSED_REMAINING)
             it[Keys.ACTIVE_TIMER_IS_PAUSED] = false
         }
+    }
+
+    suspend fun setPendingStartAlarm(blockId: String?, triggeredAtMillis: Long = System.currentTimeMillis()) {
+        context.planPrefsDataStore.edit {
+            if (blockId.isNullOrBlank()) {
+                it.remove(Keys.PENDING_START_ALARM_BLOCK_ID)
+                it.remove(Keys.PENDING_START_ALARM_AT)
+            } else {
+                it[Keys.PENDING_START_ALARM_BLOCK_ID] = blockId
+                it[Keys.PENDING_START_ALARM_AT] = triggeredAtMillis
+            }
+        }
+    }
+
+    suspend fun getPendingStartAlarmBlockId(): String? {
+        val prefs = context.planPrefsDataStore.data.first()
+        val id = prefs[Keys.PENDING_START_ALARM_BLOCK_ID] ?: return null
+        val at = prefs[Keys.PENDING_START_ALARM_AT] ?: 0L
+        // Expire stale pending prompts older than 2 hours
+        if (System.currentTimeMillis() - at > 2 * 60 * 60_000L) {
+            setPendingStartAlarm(null)
+            return null
+        }
+        return id
+    }
+
+    suspend fun markStartAlarmAcknowledged(alarmKey: String) {
+        context.planPrefsDataStore.edit { prefs ->
+            val current = prefs[Keys.ACKNOWLEDGED_START_ALARM_KEYS].orEmpty().toMutableSet()
+            current.add(alarmKey)
+            // Keep bounded to recent 100 entries
+            val trimmed = if (current.size > 100) current.toList().takeLast(100).toSet() else current
+            prefs[Keys.ACKNOWLEDGED_START_ALARM_KEYS] = trimmed
+        }
+    }
+
+    suspend fun isStartAlarmAcknowledged(alarmKey: String): Boolean {
+        val prefs = context.planPrefsDataStore.data.first()
+        return alarmKey in prefs[Keys.ACKNOWLEDGED_START_ALARM_KEYS].orEmpty()
+    }
+
+    companion object {
+        fun buildStartAlarmKey(block: StudyBlockEntity): String =
+            "${block.id}|${block.dateIso}|${block.startMinuteOfDay}"
     }
 }

@@ -1,9 +1,13 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -31,12 +35,18 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.Upload
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -44,14 +54,17 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -68,8 +81,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -78,12 +93,13 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.PlanApplication
 import com.example.cloud.CloudSyncRepository
 import com.example.cloud.GoogleAuthHelper
-import com.example.cloud.authStateFlow
+import com.example.core.calendar.ClockSyncMode
 import com.example.core.calendar.JalaliDate
 import com.example.core.calendar.formatMinuteOfDay
 import com.example.core.calendar.toPersianDigits
 import com.example.data.local.SubjectEntity
 import com.example.data.preferences.UserSettings
+import com.example.timer.AlarmSoundManager
 import com.example.timer.TimerAlarmScheduler
 import com.example.ui.theme.SubjectPalette
 import com.example.ui.theme.ThemeMode
@@ -98,12 +114,15 @@ import kotlinx.coroutines.launch
 @Composable
 fun SettingsScreen(
     settings: UserSettings,
+    currentClockLabel: String,
     subjects: List<SubjectEntity>,
     onBack: () -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
     onSetDayStartMinute: (Int) -> Unit,
     onSetSoundEnabled: (Boolean) -> Unit,
     onSetVibrationEnabled: (Boolean) -> Unit,
+    onSetClockSyncMode: (ClockSyncMode) -> Unit,
+    onSetAlarmSound: (uri: String?, title: String) -> Unit,
     onUpsertSubject: (String?, String, Long) -> Unit,
     onDeleteSubject: (String) -> Unit,
     onExportBackup: suspend () -> String,
@@ -112,6 +131,13 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val isPreviewPlaying by AlarmSoundManager.isPlaying.collectAsStateWithLifecycle()
+
+    DisposableEffect(Unit) {
+        onDispose {
+            AlarmSoundManager.stop()
+        }
+    }
 
     var newSubjectName by remember { mutableStateOf("") }
     var newSubjectColor by remember { mutableStateOf(SubjectPalette.first()) }
@@ -150,6 +176,41 @@ fun SettingsScreen(
                     onShowMessage("خطا در خواندن فایل: ${e.localizedMessage}")
                 }
             }
+        }
+    }
+
+    val ringtonePickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK) {
+            val pickedUri: Uri? = result.data?.let { data ->
+                IntentCompat.getParcelableExtra(
+                    data,
+                    RingtoneManager.EXTRA_RINGTONE_PICKED_URI,
+                    Uri::class.java
+                )
+            }
+            if (pickedUri != null) {
+                val title = runCatching {
+                    RingtoneManager.getRingtone(context, pickedUri)?.getTitle(context)
+                }.getOrNull().orEmpty().ifBlank { "زنگ انتخابی گوشی" }
+                onSetAlarmSound(pickedUri.toString(), title)
+            }
+        }
+    }
+
+    val audioFilePickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            val displayName = resolveAudioFileName(context, uri)
+            onSetAlarmSound(uri.toString(), displayName)
         }
     }
 
@@ -234,20 +295,43 @@ fun SettingsScreen(
                     }
                 }
 
-                // Sound, Vibration & Permissions
+                // Clock Sync, Alarm Sound, Vibration & Permissions
                 item {
                     val hasNotif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
                     } else true
                     val hasExact = TimerAlarmScheduler.canScheduleExactAlarms(context)
 
-                    SettingsSectionCard(title = "تایمر، زنگ هشدار و مجوزها") {
+                    SettingsSectionCard(title = "همگام‌سازی ساعت، آلارم و مجوزها") {
+                        Text(
+                            text = "منبع ساعت برای آلارم سر ساعت فعالیت‌ها (الان: $currentClockLabel)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ClockSyncMode.entries.forEach { mode ->
+                                FilterChip(
+                                    selected = settings.clockSyncMode == mode,
+                                    onClick = { onSetClockSyncMode(mode) },
+                                    label = { Text(mode.label) },
+                                    modifier = Modifier.testTag("clock_mode_${mode.name}")
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("صدای زنگ پایان فعالیت", style = MaterialTheme.typography.bodyLarge)
+                            Text("صدای زنگ آلارم و پایان فعالیت", style = MaterialTheme.typography.bodyLarge)
                             Switch(checked = settings.soundEnabled, onCheckedChange = onSetSoundEnabled)
                         }
                         Row(
@@ -255,9 +339,115 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("لرزش در زمان پایان", style = MaterialTheme.typography.bodyLarge)
+                            Text("لرزش در زمان هشدار", style = MaterialTheme.typography.bodyLarge)
                             Switch(checked = settings.vibrationEnabled, onCheckedChange = onSetVibrationEnabled)
                         }
+
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+
+                        // Alarm sound selector
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "آهنگ آلارم فعلی:",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = settings.alarmSoundTitle,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.testTag("selected_alarm_sound_title")
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = {
+                                            if (isPreviewPlaying) {
+                                                AlarmSoundManager.stop()
+                                            } else {
+                                                AlarmSoundManager.previewSound(context, settings.alarmSoundUri)
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("preview_alarm_sound_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (isPreviewPlaying) Icons.Default.Stop else Icons.Default.PlayArrow,
+                                            contentDescription = if (isPreviewPlaying) "توقف پخش" else "پخش آزمایشی"
+                                        )
+                                    }
+                                    if (settings.alarmSoundUri != null) {
+                                        IconButton(
+                                            onClick = {
+                                                AlarmSoundManager.stop()
+                                                onSetAlarmSound(null, UserSettings.DEFAULT_ALARM_SOUND_TITLE)
+                                            },
+                                            modifier = Modifier.testTag("reset_alarm_sound_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Refresh,
+                                                contentDescription = "بازگشت به زنگ پیش‌فرض"
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+                                            putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_ALL)
+                                            putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, "انتخاب آهنگ آلارم Plan")
+                                            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
+                                            putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
+                                            val existing = settings.alarmSoundUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                                                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                                            putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existing)
+                                        }
+                                        runCatching {
+                                            ringtonePickerLauncher.launch(intent)
+                                        }.onFailure {
+                                            onShowMessage("امکان باز کردن انتخابگر زنگ گوشی وجود ندارد؛ از دکمه فایل صوتی استفاده کنید.")
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("pick_ringtone_button"),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(Icons.Default.MusicNote, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("زنگ‌های گوشی")
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        audioFilePickerLauncher.launch(arrayOf("audio/*"))
+                                    },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("pick_audio_file_button"),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(Icons.Default.AudioFile, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("فایل صوتی / آهنگ")
+                                }
+                            }
+                        }
+
                         if (!hasNotif && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             OutlinedButton(
                                 onClick = { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
@@ -407,6 +597,21 @@ fun SettingsScreen(
     }
 }
 
+private fun resolveAudioFileName(context: android.content.Context, uri: Uri): String {
+    runCatching {
+        context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) {
+                    val name = cursor.getString(idx)
+                    if (!name.isNullOrBlank()) return name
+                }
+            }
+        }
+    }
+    return uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "آهنگ انتخابی از حافظه"
+}
+
 @Composable
 private fun CloudBackupSection(onShowMessage: (String) -> Unit) {
     val context = LocalContext.current
@@ -423,6 +628,7 @@ private fun CloudBackupSection(onShowMessage: (String) -> Unit) {
     }
 
     var isSigningIn by remember { mutableStateOf(false) }
+    var authErrorMessage by remember { mutableStateOf<String?>(null) }
 
     SettingsSectionCard(title = "پشتیبان‌گیری و همگام‌سازی ابری (اختیاری)") {
         val user = currentUser
@@ -432,21 +638,58 @@ private fun CloudBackupSection(onShowMessage: (String) -> Unit) {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            if (authErrorMessage != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.testTag("cloud_auth_error_banner")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Text(
+                            text = authErrorMessage!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        IconButton(
+                            onClick = { authErrorMessage = null },
+                            modifier = Modifier.size(24.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "بستن پیام خطا",
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
             Button(
                 onClick = {
                     isSigningIn = true
+                    authErrorMessage = null
                     GoogleAuthHelper.onGoogleSignInClicked(
                         context = context,
                         credentialManager = credentialManager,
                         scope = scope,
                         onAuthSuccess = {
                             isSigningIn = false
+                            authErrorMessage = null
                             currentUser = Firebase.auth.currentUser
                             onShowMessage("ورود با حساب گوگل انجام شد.")
                         },
                         onAuthError = { msg ->
                             isSigningIn = false
-                            onShowMessage(msg)
+                            authErrorMessage = msg
                         },
                         onAuthCancelled = {
                             isSigningIn = false

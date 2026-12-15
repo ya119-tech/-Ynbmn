@@ -600,9 +600,17 @@ class StudyRepository(
         }
     }
 
+    suspend fun getBlocksForDateOnce(dateIso: String): List<StudyBlockEntity> =
+        blockDao.getBlocksForDateOnce(dateIso)
+
+    suspend fun getAllBlocksOnce(): List<StudyBlockEntity> =
+        blockDao.getAllBlocksOnce()
+
     suspend fun setThemeMode(mode: com.example.ui.theme.ThemeMode) = settingsStore.setThemeMode(mode)
     suspend fun setStudyDayStartMinute(minute: Int) = settingsStore.setStudyDayStartMinute(minute)
     suspend fun setSoundEnabled(enabled: Boolean) = settingsStore.setSoundEnabled(enabled)
     suspend fun setVibrationEnabled(enabled: Boolean) = settingsStore.setVibrationEnabled(enabled)
     suspend fun setLastCloudSyncMillis(ts: Long) = settingsStore.setLastCloudSyncMillis(ts)
+    suspend fun setClockSyncMode(mode: com.example.core.calendar.ClockSyncMode) = settingsStore.setClockSyncMode(mode)
+    suspend fun setAlarmSound(uri: String?, title: String) = settingsStore.setAlarmSound(uri, title)
 }

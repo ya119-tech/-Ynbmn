@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
@@ -46,7 +47,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import com.example.core.calendar.JalaliDate
+import com.example.core.calendar.ClockHelper
+import com.example.timer.TimerNotificationHelper
+import com.example.ui.components.AlarmStartConfirmDialog
 import com.example.ui.components.CompletionFeedbackDialog
 import com.example.ui.screens.ArchiveScreen
 import com.example.ui.screens.HomeScreen
@@ -71,17 +74,35 @@ private enum class PlanTab(
 }
 
 class MainActivity : ComponentActivity() {
+    private var intentAlarmBlockIdState = mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        intentAlarmBlockIdState.value = intent?.getStringExtra(TimerNotificationHelper.EXTRA_START_ALARM_BLOCK_ID)
         setContent {
-            PlanAppRoot()
+            PlanAppRoot(
+                pendingAlarmBlockIdFromIntent = intentAlarmBlockIdState.value,
+                onIntentAlarmConsumed = { intentAlarmBlockIdState.value = null }
+            )
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val blockId = intent.getStringExtra(TimerNotificationHelper.EXTRA_START_ALARM_BLOCK_ID)
+        if (!blockId.isNullOrBlank()) {
+            intentAlarmBlockIdState.value = blockId
         }
     }
 }
 
 @Composable
-fun PlanAppRoot() {
+fun PlanAppRoot(
+    pendingAlarmBlockIdFromIntent: String? = null,
+    onIntentAlarmConsumed: () -> Unit = {}
+) {
     val context = LocalContext.current
     val app = context.applicationContext as PlanApplication
 
@@ -93,7 +114,15 @@ fun PlanAppRoot() {
         }
     )
 
+    LaunchedEffect(pendingAlarmBlockIdFromIntent) {
+        if (!pendingAlarmBlockIdFromIntent.isNullOrBlank()) {
+            viewModel.openStartAlarmFromNotification(pendingAlarmBlockIdFromIntent)
+            onIntentAlarmConsumed()
+        }
+    }
+
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val currentClockLabel by viewModel.currentClockLabel.collectAsStateWithLifecycle()
     val subjects by viewModel.subjects.collectAsStateWithLifecycle()
     val selectedHomeDate by viewModel.selectedHomeDateIso.collectAsStateWithLifecycle()
     val homeBlocks by viewModel.homeBlocks.collectAsStateWithLifecycle()
@@ -104,7 +133,8 @@ fun PlanAppRoot() {
     val allTopicLogs by viewModel.allTopicLogs.collectAsStateWithLifecycle()
     val todayTopicLogs by viewModel.todayTopicLogs.collectAsStateWithLifecycle()
     val allReviews by viewModel.allReviews.collectAsStateWithLifecycle()
-    val completedPromptBlock by viewModel.completedPromptBlock.collectAsStateWithLifecycle()
+    val completedEvent by viewModel.completedEvent.collectAsStateWithLifecycle()
+    val pendingStartAlarmBlock by viewModel.pendingStartAlarmBlock.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
@@ -117,7 +147,7 @@ fun PlanAppRoot() {
     var showSettings by remember { mutableStateOf(false) }
     var archiveInitialTab by remember { mutableIntStateOf(0) }
 
-    val todayIso = remember { JalaliDate.todayIso() }
+    val todayIso = remember(settings.clockSyncMode) { ClockHelper.currentIsoDate(settings.clockSyncMode) }
     val dueReviewsToday = remember(allReviews, todayIso) {
         allReviews.filter { it.currentStage <= 5 && it.nextDueDateIso != null && it.nextDueDateIso <= todayIso }
     }
@@ -127,12 +157,15 @@ fun PlanAppRoot() {
             BackHandler { showSettings = false }
             SettingsScreen(
                 settings = settings,
+                currentClockLabel = currentClockLabel,
                 subjects = subjects,
                 onBack = { showSettings = false },
                 onSetThemeMode = viewModel::setThemeMode,
                 onSetDayStartMinute = viewModel::setStudyDayStartMinute,
                 onSetSoundEnabled = viewModel::setSoundEnabled,
                 onSetVibrationEnabled = viewModel::setVibrationEnabled,
+                onSetClockSyncMode = viewModel::setClockSyncMode,
+                onSetAlarmSound = viewModel::setAlarmSound,
                 onUpsertSubject = viewModel::upsertSubject,
                 onDeleteSubject = viewModel::deleteSubject,
                 onExportBackup = viewModel::exportBackupJson,
@@ -203,6 +236,7 @@ fun PlanAppRoot() {
                                 blocks = homeBlocks,
                                 subjects = subjects,
                                 settings = settings,
+                                currentClockLabel = currentClockLabel,
                                 activeTimer = activeTimer,
                                 dueReviewsToday = dueReviewsToday,
                                 onSelectToday = viewModel::selectTodayHome,
@@ -288,12 +322,27 @@ fun PlanAppRoot() {
             }
         }
 
-        // Global completion feedback dialog shown regardless of active tab
-        completedPromptBlock?.let { completed ->
+        // Global start-of-block wall-clock alarm dialog
+        pendingStartAlarmBlock?.let { alarmBlock ->
+            AlarmStartConfirmDialog(
+                block = alarmBlock,
+                currentClockLabel = currentClockLabel,
+                onConfirmStart = { viewModel.confirmStartAlarm(alarmBlock.id) },
+                onSnooze5Min = { viewModel.snoozeStartAlarm(alarmBlock.id) },
+                onDismiss = { viewModel.dismissStartAlarm(alarmBlock.id) }
+            )
+        }
+
+        // Global completion & sequential next-activity dialog
+        completedEvent?.let { event ->
             CompletionFeedbackDialog(
-                block = completed,
+                block = event.block,
+                nextBlock = event.nextBlock,
                 onDismiss = viewModel::dismissCompletedPrompt,
-                onSaveFeedback = viewModel::saveCompletionFeedback
+                onSaveFeedback = viewModel::saveCompletionFeedback,
+                onConfirmAndStartNext = { completedId, quality, progress, notes, nextId ->
+                    viewModel.confirmCompletedAndStartNext(completedId, quality, progress, notes, nextId)
+                }
             )
         }
     }

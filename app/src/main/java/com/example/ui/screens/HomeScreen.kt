@@ -71,6 +71,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
+import com.example.core.calendar.ClockHelper
 import com.example.core.calendar.JalaliDate
 import com.example.core.calendar.formatDurationMinutes
 import com.example.core.calendar.toPersianDigits
@@ -95,6 +96,7 @@ fun HomeScreen(
     blocks: List<StudyBlockEntity>,
     subjects: List<SubjectEntity>,
     settings: UserSettings,
+    currentClockLabel: String,
     activeTimer: ActiveTimerUiState?,
     dueReviewsToday: List<ReviewScheduleEntity>,
     onSelectToday: () -> Unit,
@@ -118,8 +120,8 @@ fun HomeScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val todayIso = remember { JalaliDate.todayIso() }
-    val tomorrowIso = remember { JalaliDate.plusDaysIso(todayIso, 1) }
+    val todayIso = remember(settings.clockSyncMode) { ClockHelper.currentIsoDate(settings.clockSyncMode) }
+    val tomorrowIso = remember(todayIso) { JalaliDate.plusDaysIso(todayIso, 1) }
 
     var showEditorSheet by remember { mutableStateOf(false) }
     var editingBlock by remember { mutableStateOf<StudyBlockEntity?>(null) }
@@ -178,12 +180,41 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(
-                            text = "Plan",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "Plan",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("synced_clock_badge")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Schedule,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "$currentClockLabel • ${settings.clockSyncMode.label}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
                         Text(
                             text = JalaliDate.fromIso(selectedDateIso).formatFull(),
                             style = MaterialTheme.typography.titleSmall,

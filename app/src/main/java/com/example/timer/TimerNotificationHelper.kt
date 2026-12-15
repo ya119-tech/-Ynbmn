@@ -6,8 +6,6 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.media.AudioAttributes
-import android.media.RingtoneManager
 import android.os.Build
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -16,15 +14,22 @@ import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.core.calendar.formatCountdownMillis
+import com.example.core.calendar.formatMinuteOfDay
+import com.example.core.calendar.toPersianDigits
 import com.example.data.local.BlockType
 import com.example.data.local.StudyBlockEntity
 
 object TimerNotificationHelper {
     const val CHANNEL_ONGOING = "plan_timer_ongoing"
-    const val CHANNEL_FINISHED = "plan_timer_finished"
+    const val CHANNEL_FINISHED = "plan_timer_finished_v2"
+    const val CHANNEL_SCHEDULE_ALARM = "plan_schedule_alarm_v2"
 
     const val NOTIFICATION_ID_ONGOING = 4001
     const val NOTIFICATION_ID_FINISHED_BASE = 4100
+    const val NOTIFICATION_ID_START_ALARM_BASE = 4500
+
+    const val EXTRA_COMPLETED_BLOCK_ID = "extra_completed_block_id"
+    const val EXTRA_START_ALARM_BLOCK_ID = "extra_start_alarm_block_id"
 
     fun ensureChannels(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -39,28 +44,32 @@ object TimerNotificationHelper {
                 setShowBadge(false)
             }
 
-            val soundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-
+            // Channel sound is muted so AlarmSoundManager plays the user's selected custom alarm sound dynamically.
             val finished = NotificationChannel(
                 CHANNEL_FINISHED,
                 "هشدار پایان فعالیت",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "اعلان و زنگ پایان مطالعه یا استراحت"
+                description = "اعلان پایان مطالعه یا استراحت و دعوت به فعالیت بعدی"
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0, 350, 200, 450, 200, 450)
-                setSound(
-                    soundUri,
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                )
+                setSound(null, null)
+            }
+
+            val scheduleAlarm = NotificationChannel(
+                CHANNEL_SCHEDULE_ALARM,
+                "آلارم زمان شروع فعالیت‌ها",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "هشدار سر ساعت برای شروع برنامه‌های روزانه"
+                enableVibration(true)
+                vibrationPattern = longArrayOf(0, 450, 220, 450, 220, 450)
+                setSound(null, null)
             }
 
             nm.createNotificationChannel(ongoing)
             nm.createNotificationChannel(finished)
+            nm.createNotificationChannel(scheduleAlarm)
         }
     }
 
@@ -141,10 +150,103 @@ object TimerNotificationHelper {
         return builder.build()
     }
 
-    fun showFinishedNotification(
+    fun showBlockStartAlarmNotification(
         context: Context,
         block: StudyBlockEntity,
         playSound: Boolean,
+        alarmSoundUri: String?,
+        vibrate: Boolean
+    ) {
+        ensureChannels(context)
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        val openAppIntent = PendingIntent.getActivity(
+            context,
+            ("open_start_" + block.id).hashCode(),
+            Intent(context, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                putExtra(EXTRA_START_ALARM_BLOCK_ID, block.id)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val confirmStartIntent = PendingIntent.getBroadcast(
+            context,
+            ("confirm_start_" + block.id).hashCode(),
+            Intent(context, TimerAlarmReceiver::class.java).apply {
+                action = TimerAlarmReceiver.ACTION_CONFIRM_START_BLOCK
+                putExtra(TimerAlarmReceiver.EXTRA_BLOCK_ID, block.id)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val snoozeIntent = PendingIntent.getBroadcast(
+            context,
+            ("snooze_start_" + block.id).hashCode(),
+            Intent(context, TimerAlarmReceiver::class.java).apply {
+                action = TimerAlarmReceiver.ACTION_SNOOZE_START_BLOCK
+                putExtra(TimerAlarmReceiver.EXTRA_BLOCK_ID, block.id)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val dismissIntent = PendingIntent.getBroadcast(
+            context,
+            ("dismiss_start_" + block.id).hashCode(),
+            Intent(context, TimerAlarmReceiver::class.java).apply {
+                action = TimerAlarmReceiver.ACTION_DISMISS_START_ALARM
+                putExtra(TimerAlarmReceiver.EXTRA_BLOCK_ID, block.id)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val timeRange = "${formatMinuteOfDay(block.startMinuteOfDay)} تا ${formatMinuteOfDay(block.endMinuteOfDay)}"
+        val title = if (block.type == BlockType.BREAK) {
+            "⏰ وقت ${block.subjectName} ($timeRange)"
+        } else {
+            "⏰ الان وقت مطالعه «${block.subjectName}» است"
+        }
+        val body = if (block.type == BlockType.BREAK) {
+            "زمان استراحت ${block.durationMinutes.toPersianDigits()} دقیقه‌ای فرا رسید. برای شروع تایمر تأیید کنید."
+        } else {
+            "مبحث: ${block.topicTitle} ($timeRange) • برای شنیدن آلارم و شروع تایمر روی «تأیید و شروع» بزنید."
+        }
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_SCHEDULE_ALARM)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setDeleteIntent(dismissIntent)
+            .setContentIntent(openAppIntent)
+            .addAction(0, "تأیید و شروع تایمر", confirmStartIntent)
+            .addAction(0, "۵ دقیقه بعد", snoozeIntent)
+
+        if (playSound) {
+            AlarmSoundManager.playAlarm(context, alarmSoundUri, looping = true)
+        }
+        if (vibrate) {
+            triggerCompletionVibration(context)
+        }
+
+        nm.notify(startAlarmNotifId(block.id), builder.build())
+    }
+
+    fun cancelStartAlarmNotification(context: Context, blockId: String) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancel(startAlarmNotifId(blockId))
+    }
+
+    fun showFinishedNotification(
+        context: Context,
+        block: StudyBlockEntity,
+        nextBlock: StudyBlockEntity?,
+        playSound: Boolean,
+        alarmSoundUri: String?,
         vibrate: Boolean
     ) {
         ensureChannels(context)
@@ -165,10 +267,20 @@ object TimerNotificationHelper {
         } else {
             "باکس مطالعه تکمیل شد!"
         }
-        val body = if (block.type == BlockType.BREAK) {
-            "زمان استراحت به پایان رسید. آماده ادامه مطالعه هستی!"
+        val baseBody = if (block.type == BlockType.BREAK) {
+            "زمان استراحت به پایان رسید."
         } else {
-            "${block.subjectName} — ${block.topicTitle} در آرشیو و سیستم مرور هوشمند ثبت شد."
+            "${block.subjectName} — ${block.topicTitle} در آرشیو و مرور هوشمند ثبت شد."
+        }
+        val body = if (nextBlock != null) {
+            val nextLabel = if (nextBlock.type == BlockType.BREAK) {
+                nextBlock.subjectName
+            } else {
+                "${nextBlock.subjectName} (${nextBlock.topicTitle})"
+            }
+            "$baseBody\nنوبت فعالیت بعدی: $nextLabel از ساعت ${formatMinuteOfDay(nextBlock.startMinuteOfDay)}"
+        } else {
+            baseBody
         }
 
         val builder = NotificationCompat.Builder(context, CHANNEL_FINISHED)
@@ -176,13 +288,27 @@ object TimerNotificationHelper {
             .setContentTitle(title)
             .setContentText(body)
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(true)
             .setContentIntent(openAppIntent)
 
+        if (nextBlock != null) {
+            val startNextIntent = PendingIntent.getBroadcast(
+                context,
+                ("confirm_start_" + nextBlock.id).hashCode(),
+                Intent(context, TimerAlarmReceiver::class.java).apply {
+                    action = TimerAlarmReceiver.ACTION_CONFIRM_START_BLOCK
+                    putExtra(TimerAlarmReceiver.EXTRA_BLOCK_ID, nextBlock.id)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(0, "تأیید و شروع کار بعدی", startNextIntent)
+        }
+
         if (playSound) {
-            playCompletionTone(context)
+            AlarmSoundManager.playAlarm(context, alarmSoundUri, looping = nextBlock != null)
         }
         if (vibrate) {
             triggerCompletionVibration(context)
@@ -190,20 +316,6 @@ object TimerNotificationHelper {
 
         val notifId = NOTIFICATION_ID_FINISHED_BASE + (block.id.hashCode() and 0x0FFF)
         nm.notify(notifId, builder.build())
-    }
-
-    fun playCompletionTone(context: Context) {
-        try {
-            val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-                ?: return
-            val ringtone = RingtoneManager.getRingtone(context, uri)
-            if (ringtone != null) {
-                ringtone.play()
-            }
-        } catch (_: Exception) {
-            // Fallback silently if device restricts ringtone playback
-        }
     }
 
     fun triggerCompletionVibration(context: Context) {
@@ -226,5 +338,6 @@ object TimerNotificationHelper {
         }
     }
 
-    const val EXTRA_COMPLETED_BLOCK_ID = "extra_completed_block_id"
+    private fun startAlarmNotifId(blockId: String): Int =
+        NOTIFICATION_ID_START_ALARM_BASE + (blockId.hashCode() and 0x0FFF)
 }
