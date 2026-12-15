@@ -9,6 +9,7 @@ import com.example.data.local.BlockStatus
 import com.example.data.local.BlockType
 import com.example.data.local.StudyBlockEntity
 import com.example.domain.ScheduleEngine
+import com.example.timer.AlarmSoundManager
 import com.example.timer.TimerController
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -20,6 +21,11 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 class ExampleUnitTest {
+
+    @Test
+    fun alarm_default_duration_is_three_minutes() {
+        assertEquals(3 * 60_000L, AlarmSoundManager.DEFAULT_ALARM_DURATION_MS)
+    }
 
     @Test
     fun jalali_conversion_and_leap_year_are_accurate() {

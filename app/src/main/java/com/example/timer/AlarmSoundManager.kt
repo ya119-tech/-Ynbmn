@@ -12,6 +12,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
 object AlarmSoundManager {
+    const val DEFAULT_ALARM_DURATION_MS = 180_000L // 3 minutes
+
     private val lock = Any()
     private var mediaPlayer: MediaPlayer? = null
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -34,7 +36,7 @@ object AlarmSoundManager {
         context: Context,
         customUriString: String?,
         looping: Boolean = true,
-        autoStopMs: Long = 45_000L
+        autoStopMs: Long = DEFAULT_ALARM_DURATION_MS
     ) {
         val primaryUri = resolveAlarmUri(context, customUriString) ?: return
         val fallbackUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
