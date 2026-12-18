@@ -5,7 +5,9 @@ import com.example.data.local.BlockType
 import com.example.data.local.ReviewScheduleEntity
 import com.example.data.local.StudiedTopicLogEntity
 import com.example.data.local.StudyBlockEntity
+import com.example.data.local.StudyTopicEntity
 import com.example.data.local.SubjectEntity
+import com.example.data.local.TopicPhase
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -14,11 +16,13 @@ data class BackupPayload(
     val blocks: List<StudyBlockEntity>,
     val topicLogs: List<StudiedTopicLogEntity>,
     val reviews: List<ReviewScheduleEntity>,
-    val studyDayStartMinute: Int = 480
+    val studyDayStartMinute: Int = 480,
+    val studyTopics: List<StudyTopicEntity> = emptyList(),
+    val completedDayDates: Set<String> = emptySet()
 )
 
 object JsonBackupSerializer {
-    private const val BACKUP_SCHEMA_VERSION = 1
+    private const val BACKUP_SCHEMA_VERSION = 2
 
     fun serialize(payload: BackupPayload): String {
         val root = JSONObject()
@@ -36,6 +40,28 @@ object JsonBackupSerializer {
             })
         }
         root.put("subjects", subjectsArr)
+
+        val topicsArr = JSONArray()
+        payload.studyTopics.forEach { t ->
+            topicsArr.put(JSONObject().apply {
+                put("id", t.id)
+                put("subjectId", t.subjectId ?: JSONObject.NULL)
+                put("subjectName", t.subjectName)
+                put("subjectColorHex", t.subjectColorHex)
+                put("title", t.title)
+                put("phase", t.phase)
+                put("firstRoundCompletedAtMillis", t.firstRoundCompletedAtMillis ?: JSONObject.NULL)
+                put("firstRoundCompletedDateIso", t.firstRoundCompletedDateIso ?: JSONObject.NULL)
+                put("reviewOffsetsCsv", t.reviewOffsetsCsv)
+                put("createdAtMillis", t.createdAtMillis)
+                put("updatedAtMillis", t.updatedAtMillis)
+            })
+        }
+        root.put("studyTopics", topicsArr)
+
+        val completedDaysArr = JSONArray()
+        payload.completedDayDates.sorted().forEach { completedDaysArr.put(it) }
+        root.put("completedDayDates", completedDaysArr)
 
         val blocksArr = JSONArray()
         payload.blocks.forEach { b ->
@@ -62,6 +88,8 @@ object JsonBackupSerializer {
                 put("actualEndEpochMillis", b.actualEndEpochMillis ?: JSONObject.NULL)
                 put("pausedRemainingMillis", b.pausedRemainingMillis ?: JSONObject.NULL)
                 put("updatedAtMillis", b.updatedAtMillis)
+                put("topicId", b.topicId ?: JSONObject.NULL)
+                put("isContinuation", b.isContinuation)
             })
         }
         root.put("blocks", blocksArr)
@@ -83,6 +111,7 @@ object JsonBackupSerializer {
                 put("completionProgressPercent", l.completionProgressPercent ?: JSONObject.NULL)
                 put("notes", l.notes)
                 put("studiedAtMillis", l.studiedAtMillis)
+                put("topicId", l.topicId ?: JSONObject.NULL)
             })
         }
         root.put("topicLogs", logsArr)
@@ -112,6 +141,9 @@ object JsonBackupSerializer {
                 put("historyLog", r.historyLog)
                 put("createdAtMillis", r.createdAtMillis)
                 put("updatedAtMillis", r.updatedAtMillis)
+                put("topicId", r.topicId ?: JSONObject.NULL)
+                put("stageOffsetsCsv", r.stageOffsetsCsv)
+                put("anchoredAtMillis", r.anchoredAtMillis ?: JSONObject.NULL)
             })
         }
         root.put("reviews", reviewsArr)
@@ -135,6 +167,36 @@ object JsonBackupSerializer {
                     createdAtMillis = o.optLong("createdAtMillis", System.currentTimeMillis())
                 )
             )
+        }
+
+        val studyTopics = mutableListOf<StudyTopicEntity>()
+        val topicsArr = root.optJSONArray("studyTopics") ?: JSONArray()
+        for (i in 0 until topicsArr.length()) {
+            val o = topicsArr.getJSONObject(i)
+            val phaseRaw = o.optString("phase", TopicPhase.FIRST_ROUND_IN_PROGRESS.name)
+            val phase = enumValues<TopicPhase>().firstOrNull { it.name == phaseRaw }?.name
+                ?: TopicPhase.FIRST_ROUND_IN_PROGRESS.name
+            studyTopics.add(
+                StudyTopicEntity(
+                    id = o.getString("id"),
+                    subjectId = o.optNullableString("subjectId"),
+                    subjectName = o.getString("subjectName"),
+                    subjectColorHex = o.getLong("subjectColorHex"),
+                    title = o.getString("title"),
+                    phase = phase,
+                    firstRoundCompletedAtMillis = o.optNullableLong("firstRoundCompletedAtMillis"),
+                    firstRoundCompletedDateIso = o.optNullableString("firstRoundCompletedDateIso"),
+                    reviewOffsetsCsv = o.optString("reviewOffsetsCsv", ScheduleEngine.DEFAULT_OFFSETS_CSV),
+                    createdAtMillis = o.optLong("createdAtMillis", System.currentTimeMillis()),
+                    updatedAtMillis = o.optLong("updatedAtMillis", System.currentTimeMillis())
+                )
+            )
+        }
+
+        val completedDayDates = mutableSetOf<String>()
+        val completedDaysArr = root.optJSONArray("completedDayDates") ?: JSONArray()
+        for (i in 0 until completedDaysArr.length()) {
+            completedDaysArr.optString(i).takeIf { it.isNotBlank() }?.let { completedDayDates.add(it) }
         }
 
         val blocks = mutableListOf<StudyBlockEntity>()
@@ -168,7 +230,9 @@ object JsonBackupSerializer {
                     actualStartEpochMillis = o.optNullableLong("actualStartEpochMillis"),
                     actualEndEpochMillis = o.optNullableLong("actualEndEpochMillis"),
                     pausedRemainingMillis = o.optNullableLong("pausedRemainingMillis"),
-                    updatedAtMillis = o.optLong("updatedAtMillis", System.currentTimeMillis())
+                    updatedAtMillis = o.optLong("updatedAtMillis", System.currentTimeMillis()),
+                    topicId = o.optNullableString("topicId"),
+                    isContinuation = o.optBoolean("isContinuation", false)
                 )
             )
         }
@@ -192,7 +256,8 @@ object JsonBackupSerializer {
                     qualityRating = o.optNullableInt("qualityRating"),
                     completionProgressPercent = o.optNullableInt("completionProgressPercent"),
                     notes = o.optString("notes", ""),
-                    studiedAtMillis = o.optLong("studiedAtMillis", System.currentTimeMillis())
+                    studiedAtMillis = o.optLong("studiedAtMillis", System.currentTimeMillis()),
+                    topicId = o.optNullableString("topicId")
                 )
             )
         }
@@ -224,7 +289,10 @@ object JsonBackupSerializer {
                     stage5DateIso = o.optNullableString("stage5DateIso"),
                     historyLog = o.optString("historyLog", ""),
                     createdAtMillis = o.optLong("createdAtMillis", System.currentTimeMillis()),
-                    updatedAtMillis = o.optLong("updatedAtMillis", System.currentTimeMillis())
+                    updatedAtMillis = o.optLong("updatedAtMillis", System.currentTimeMillis()),
+                    topicId = o.optNullableString("topicId"),
+                    stageOffsetsCsv = o.optString("stageOffsetsCsv", ScheduleEngine.DEFAULT_OFFSETS_CSV),
+                    anchoredAtMillis = o.optNullableLong("anchoredAtMillis")
                 )
             )
         }
@@ -234,7 +302,9 @@ object JsonBackupSerializer {
             blocks = blocks,
             topicLogs = logs,
             reviews = reviews,
-            studyDayStartMinute = dayStart
+            studyDayStartMinute = dayStart,
+            studyTopics = studyTopics,
+            completedDayDates = completedDayDates
         )
     }
 

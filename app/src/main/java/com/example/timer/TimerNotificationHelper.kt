@@ -29,6 +29,7 @@ object TimerNotificationHelper {
     const val NOTIFICATION_ID_START_ALARM_BASE = 4500
 
     const val EXTRA_COMPLETED_BLOCK_ID = "extra_completed_block_id"
+    const val EXTRA_NEXT_BLOCK_ID = "extra_next_block_id"
     const val EXTRA_START_ALARM_BLOCK_ID = "extra_start_alarm_block_id"
 
     fun ensureChannels(context: Context) {
@@ -47,12 +48,13 @@ object TimerNotificationHelper {
             // Channel sound is muted so AlarmSoundManager plays the user's selected custom alarm sound dynamically.
             val finished = NotificationChannel(
                 CHANNEL_FINISHED,
-                "هشدار پایان فعالیت",
+                "هشدار پایان باکس مطالعه",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "اعلان پایان مطالعه یا استراحت و دعوت به فعالیت بعدی"
+                description = "اعلان و صفحه تمام‌صفحه پایان باکس مطالعه یا استراحت"
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0, 350, 200, 450, 200, 450)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 setSound(null, null)
             }
 
@@ -64,6 +66,7 @@ object TimerNotificationHelper {
                 description = "هشدار سر ساعت برای شروع برنامه‌های روزانه"
                 enableVibration(true)
                 vibrationPattern = longArrayOf(0, 450, 220, 450, 220, 450)
+                lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 setSound(null, null)
             }
 
@@ -227,7 +230,12 @@ object TimerNotificationHelper {
             .addAction(0, "۵ دقیقه بعد", snoozeIntent)
 
         if (playSound) {
-            AlarmSoundManager.playAlarm(context, alarmSoundUri, looping = true)
+            AlarmSoundManager.playAlarm(
+                context = context,
+                customUriString = alarmSoundUri,
+                looping = true,
+                autoStopMs = AlarmSoundManager.DEFAULT_ALARM_DURATION_MS
+            )
         }
         if (vibrate) {
             triggerCompletionVibration(context)
@@ -252,25 +260,41 @@ object TimerNotificationHelper {
         ensureChannels(context)
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-        val openAppIntent = PendingIntent.getActivity(
+        val alarmActivityIntent = Intent(context, AlarmFinishedActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_COMPLETED_BLOCK_ID, block.id)
+            if (nextBlock != null) {
+                putExtra(EXTRA_NEXT_BLOCK_ID, nextBlock.id)
+            }
+        }
+        val fullScreenPendingIntent = PendingIntent.getActivity(
             context,
-            block.id.hashCode(),
-            Intent(context, MainActivity::class.java).apply {
-                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra(EXTRA_COMPLETED_BLOCK_ID, block.id)
+            ("finished_screen_" + block.id).hashCode(),
+            alarmActivityIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val dismissIntent = PendingIntent.getBroadcast(
+            context,
+            ("dismiss_finish_" + block.id).hashCode(),
+            Intent(context, TimerAlarmReceiver::class.java).apply {
+                action = TimerAlarmReceiver.ACTION_DISMISS_FINISH_ALARM
+                putExtra(TimerAlarmReceiver.EXTRA_BLOCK_ID, block.id)
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val title = if (block.type == BlockType.BREAK) {
-            "پایان ${block.subjectName}"
+            "زمان استراحت به پایان رسید"
         } else {
-            "باکس مطالعه تکمیل شد!"
+            "زمان مطالعه به پایان رسید"
         }
         val baseBody = if (block.type == BlockType.BREAK) {
-            "زمان استراحت به پایان رسید."
+            "${block.subjectName} به پایان رسید."
         } else {
-            "${block.subjectName} — ${block.topicTitle} در آرشیو و مرور هوشمند ثبت شد."
+            "${block.subjectName} — ${block.topicTitle} (${block.durationMinutes.toPersianDigits()} دقیقه) به پایان رسید."
         }
         val body = if (nextBlock != null) {
             val nextLabel = if (nextBlock.type == BlockType.BREAK) {
@@ -278,9 +302,9 @@ object TimerNotificationHelper {
             } else {
                 "${nextBlock.subjectName} (${nextBlock.topicTitle})"
             }
-            "$baseBody\nنوبت فعالیت بعدی: $nextLabel از ساعت ${formatMinuteOfDay(nextBlock.startMinuteOfDay)}"
+            "$baseBody\nکار بعدی: $nextLabel (${formatMinuteOfDay(nextBlock.startMinuteOfDay)})"
         } else {
-            baseBody
+            "$baseBody\nآخرین باکس امروز به پایان رسید."
         }
 
         val builder = NotificationCompat.Builder(context, CHANNEL_FINISHED)
@@ -291,31 +315,57 @@ object TimerNotificationHelper {
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setAutoCancel(true)
-            .setContentIntent(openAppIntent)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setDeleteIntent(dismissIntent)
+            .setContentIntent(fullScreenPendingIntent)
+            .setFullScreenIntent(fullScreenPendingIntent, true)
 
         if (nextBlock != null) {
-            val startNextIntent = PendingIntent.getBroadcast(
+            val nextPendingIntent = PendingIntent.getBroadcast(
                 context,
-                ("confirm_start_" + nextBlock.id).hashCode(),
+                ("next_after_finish_" + block.id).hashCode(),
                 Intent(context, TimerAlarmReceiver::class.java).apply {
-                    action = TimerAlarmReceiver.ACTION_CONFIRM_START_BLOCK
-                    putExtra(TimerAlarmReceiver.EXTRA_BLOCK_ID, nextBlock.id)
+                    action = TimerAlarmReceiver.ACTION_NEXT_AFTER_FINISH
+                    putExtra(TimerAlarmReceiver.EXTRA_BLOCK_ID, block.id)
+                    putExtra(TimerAlarmReceiver.EXTRA_NEXT_BLOCK_ID, nextBlock.id)
                 },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            builder.addAction(0, "تأیید و شروع کار بعدی", startNextIntent)
+            builder.addAction(0, "کار بعدی", nextPendingIntent)
+        } else {
+            val finishDayPendingIntent = PendingIntent.getBroadcast(
+                context,
+                ("finish_day_" + block.id).hashCode(),
+                Intent(context, TimerAlarmReceiver::class.java).apply {
+                    action = TimerAlarmReceiver.ACTION_FINISH_DAY
+                    putExtra(TimerAlarmReceiver.EXTRA_BLOCK_ID, block.id)
+                    putExtra(TimerAlarmReceiver.EXTRA_DATE_ISO, block.dateIso)
+                },
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(0, "اتمام برنامه روز", finishDayPendingIntent)
         }
 
         if (playSound) {
-            AlarmSoundManager.playAlarm(context, alarmSoundUri, looping = nextBlock != null)
+            // Loop continuously until the user chooses «کار بعدی» or «اتمام برنامه روز».
+            AlarmSoundManager.playAlarm(
+                context = context,
+                customUriString = alarmSoundUri,
+                looping = true,
+                autoStopMs = null
+            )
         }
         if (vibrate) {
             triggerCompletionVibration(context)
         }
 
-        val notifId = NOTIFICATION_ID_FINISHED_BASE + (block.id.hashCode() and 0x0FFF)
-        nm.notify(notifId, builder.build())
+        nm.notify(finishedNotifId(block.id), builder.build())
+    }
+
+    fun cancelFinishedNotification(context: Context, blockId: String) {
+        val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        nm.cancel(finishedNotifId(blockId))
     }
 
     fun triggerCompletionVibration(context: Context) {
@@ -340,4 +390,7 @@ object TimerNotificationHelper {
 
     private fun startAlarmNotifId(blockId: String): Int =
         NOTIFICATION_ID_START_ALARM_BASE + (blockId.hashCode() and 0x0FFF)
+
+    private fun finishedNotifId(blockId: String): Int =
+        NOTIFICATION_ID_FINISHED_BASE + (blockId.hashCode() and 0x0FFF)
 }

@@ -6,9 +6,11 @@ import com.example.core.calendar.ClockHelper
 import com.example.core.calendar.ClockSyncMode
 import com.example.core.calendar.JalaliDate
 import com.example.data.local.BlockStatus
+import com.example.data.local.BlockType
 import com.example.data.local.ReviewScheduleEntity
 import com.example.data.local.StudiedTopicLogEntity
 import com.example.data.local.StudyBlockEntity
+import com.example.data.local.StudyTopicEntity
 import com.example.data.local.SubjectEntity
 import com.example.data.preferences.PersistedTimerState
 import com.example.data.preferences.UserSettings
@@ -48,6 +50,7 @@ class PlanViewModel(
     val completedEvent: StateFlow<TimerCompletedEvent?> = _completedEvent.asStateFlow()
 
     val pendingStartAlarmBlock: StateFlow<StudyBlockEntity?> = timerController.pendingStartAlarmBlock
+    val readyNextStudyBlock: StateFlow<StudyBlockEntity?> = timerController.readyNextStudyBlock
 
     private val _selectedHomeDateIso = MutableStateFlow(JalaliDate.todayIso())
     val selectedHomeDateIso: StateFlow<String> = _selectedHomeDateIso.asStateFlow()
@@ -61,7 +64,13 @@ class PlanViewModel(
     val settings: StateFlow<UserSettings> = repository.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserSettings())
 
+    val completedDayDates: StateFlow<Set<String>> = repository.completedDayDatesFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
     val subjects: StateFlow<List<SubjectEntity>> = repository.observeSubjects()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val allTopics: StateFlow<List<StudyTopicEntity>> = repository.observeAllTopics()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
@@ -117,7 +126,6 @@ class PlanViewModel(
                 _completedEvent.value = event
             }
         }
-        // Periodically check exact wall-clock start alarms while foregrounded
         viewModelScope.launch {
             timerController.syncScheduledStartAlarms()
             while (true) {
@@ -218,7 +226,8 @@ class PlanViewModel(
         durationMinutes: Int,
         subject: SubjectEntity,
         topicTitle: String,
-        notes: String
+        notes: String,
+        existingTopicId: String? = null
     ) {
         viewModelScope.launch {
             repository.addStudyBlock(
@@ -227,10 +236,17 @@ class PlanViewModel(
                 durationMinutes = durationMinutes,
                 subject = subject,
                 topicTitle = topicTitle,
-                notes = notes
+                notes = notes,
+                existingTopicId = existingTopicId
             ).onSuccess {
                 timerController.syncScheduledStartAlarms()
-                _snackbarMessages.tryEmit("باکس مطالعه «${subject.name}» اضافه و آلارم زمان‌بندی شد.")
+                _snackbarMessages.tryEmit(
+                    if (existingTopicId != null) {
+                        "ادامه مبحث «${it.topicTitle}» اضافه و آلارم زمان‌بندی شد."
+                    } else {
+                        "باکس مطالعه «${it.subjectName}» اضافه و آلارم زمان‌بندی شد."
+                    }
+                )
             }.onFailure { err ->
                 _snackbarMessages.tryEmit(err.message ?: "خطا در افزودن باکس مطالعه")
             }
@@ -256,7 +272,8 @@ class PlanViewModel(
         durationMinutes: Int,
         subject: SubjectEntity?,
         topicTitle: String,
-        notes: String
+        notes: String,
+        existingTopicId: String? = null
     ) {
         viewModelScope.launch {
             repository.updateStudyBlock(
@@ -265,7 +282,8 @@ class PlanViewModel(
                 newDurationMinutes = durationMinutes,
                 subject = subject,
                 topicTitle = topicTitle,
-                notes = notes
+                notes = notes,
+                existingTopicId = existingTopicId
             ).onSuccess {
                 timerController.syncScheduledStartAlarms()
                 _snackbarMessages.tryEmit("باکس به‌روزرسانی شد و آلارم‌های بعدی تنظیم گردید.")
@@ -328,20 +346,27 @@ class PlanViewModel(
     }
 
     fun dismissCompletedPrompt() {
-        timerController.stopAlarmSound()
-        _completedEvent.value = null
+        viewModelScope.launch {
+            val blockId = _completedEvent.value?.block?.id
+            if (blockId != null) {
+                timerController.dismissFinishAlarm(blockId)
+            } else {
+                timerController.stopAlarmSound()
+            }
+            _completedEvent.value = null
+        }
     }
 
     fun saveCompletionFeedback(blockId: String, quality: Int?, progress: Int?, notes: String) {
         viewModelScope.launch {
-            timerController.stopAlarmSound()
+            timerController.dismissFinishAlarm(blockId)
             repository.saveCompletionFeedback(blockId, quality, progress, notes)
             _completedEvent.value = null
             _snackbarMessages.tryEmit("بازخورد مطالعه با موفقیت ذخیره شد.")
         }
     }
 
-    fun confirmCompletedAndStartNext(
+    fun chooseNextAfterCompletion(
         completedBlockId: String,
         quality: Int?,
         progress: Int?,
@@ -351,13 +376,87 @@ class PlanViewModel(
         viewModelScope.launch {
             timerController.stopAlarmSound()
             val completedBlock = _completedEvent.value?.block
-            if (completedBlock != null && completedBlock.type == com.example.data.local.BlockType.STUDY) {
+            if (completedBlock != null && completedBlock.type == BlockType.STUDY) {
                 repository.saveCompletionFeedback(completedBlockId, quality, progress, notes)
             }
             _completedEvent.value = null
-            timerController.confirmAndStartBlockFromAlarm(nextBlockId)
+            val next = timerController.chooseNextAfterCompletion(completedBlockId, nextBlockId)
+            if (next != null) {
+                _selectedHomeDateIso.value = next.dateIso
+                if (next.type == BlockType.BREAK) {
+                    _snackbarMessages.tryEmit("زمان ${next.subjectName} آغاز شد.")
+                } else {
+                    _snackbarMessages.tryEmit("تایمر «${next.subjectName}» آغاز شد.")
+                }
+            }
+        }
+    }
+
+    fun finishDayAfterCompletion(
+        completedBlockId: String,
+        dateIso: String,
+        quality: Int?,
+        progress: Int?,
+        notes: String
+    ) {
+        viewModelScope.launch {
+            timerController.stopAlarmSound()
+            val completedBlock = _completedEvent.value?.block
+            if (completedBlock != null && completedBlock.type == BlockType.STUDY) {
+                repository.saveCompletionFeedback(completedBlockId, quality, progress, notes)
+            }
+            _completedEvent.value = null
+            timerController.finishDayAfterCompletion(completedBlockId, dateIso)
+            _snackbarMessages.tryEmit("برنامه امروز با موفقیت به پایان رسید.")
+        }
+    }
+
+    fun clearReadyNextStudyBlock() {
+        timerController.clearReadyNextStudyBlock()
+    }
+
+    fun reopenDay(dateIso: String) {
+        viewModelScope.launch {
+            repository.reopenDay(dateIso)
+            timerController.syncScheduledStartAlarms()
+            _snackbarMessages.tryEmit("برنامه روز مجدداً باز شد.")
+        }
+    }
+
+    fun completeFirstRoundForTopic(topicId: String, customOffsets: List<Int>? = null) {
+        viewModelScope.launch {
+            repository.completeFirstRoundForTopic(
+                topicId = topicId,
+                customOffsets = customOffsets,
+                clockSyncMode = settings.value.clockSyncMode
+            ).onSuccess {
+                _snackbarMessages.tryEmit("دور اول مطالعه این مبحث تکمیل و برنامه مرور هوشمند زمان‌بندی شد.")
+            }.onFailure { err ->
+                _snackbarMessages.tryEmit(err.message ?: "خطا در ثبت اتمام دور اول")
+            }
+        }
+    }
+
+    fun updateTopicReviewOffsets(topicId: String, newOffsets: List<Int>) {
+        viewModelScope.launch {
+            repository.updateTopicReviewOffsets(topicId, newOffsets)
+                .onSuccess {
+                    _snackbarMessages.tryEmit("بازه‌های مرور مبحث به‌روزرسانی شد.")
+                }
                 .onFailure { err ->
-                    _snackbarMessages.tryEmit(err.message ?: "امکان شروع فعالیت بعدی وجود ندارد")
+                    _snackbarMessages.tryEmit(err.message ?: "خطا در ذخیره بازه‌های مرور")
+                }
+        }
+    }
+
+    fun updateReviewOffsets(reviewId: String, newOffsets: List<Int>) {
+        viewModelScope.launch {
+            repository.updateReviewOffsets(reviewId, newOffsets)
+                .onSuccess {
+                    _snackbarMessages.tryEmit("فاصله روزهای مرور به‌روزرسانی و تاریخ بعدی محاسبه شد.")
+                }
+                .onFailure { err ->
+                    _snackbarMessages.tryEmit(err.message ?: "خطا در ذخیره بازه‌های مرور")
                 }
         }
     }

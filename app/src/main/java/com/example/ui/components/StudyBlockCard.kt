@@ -62,6 +62,7 @@ import com.example.domain.ScheduleEngine
 fun StudyBlockCard(
     block: StudyBlockEntity,
     isDragging: Boolean = false,
+    isHighlightedNext: Boolean = false,
     canStartTimer: Boolean = true,
     showReorderControls: Boolean = false,
     dragHandleModifier: Modifier = Modifier,
@@ -87,6 +88,7 @@ fun StudyBlockCard(
     val containerColor = when {
         isDragging -> MaterialTheme.colorScheme.surfaceVariant
         block.status == BlockStatus.IN_PROGRESS -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+        isHighlightedNext -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.30f)
         block.status == BlockStatus.COMPLETED -> MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
         else -> MaterialTheme.colorScheme.surface
     }
@@ -95,16 +97,16 @@ fun StudyBlockCard(
         modifier = modifier
             .fillMaxWidth()
             .then(
-                if (isDragging) {
-                    Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.medium)
-                } else {
-                    Modifier.border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f), MaterialTheme.shapes.medium)
+                when {
+                    isDragging -> Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.medium)
+                    isHighlightedNext -> Modifier.border(2.dp, MaterialTheme.colorScheme.primary, MaterialTheme.shapes.medium)
+                    else -> Modifier.border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.55f), MaterialTheme.shapes.medium)
                 }
             )
             .testTag("study_block_card_${block.id}"),
         shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.cardColors(containerColor = containerColor),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isDragging) 8.dp else 1.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isDragging || isHighlightedNext) 6.dp else 1.dp)
     ) {
         Row(
             modifier = Modifier
@@ -185,13 +187,12 @@ fun StudyBlockCard(
 
                     Box {
                         IconButton(
-                            onClick = { menuExpanded = true },
-                            modifier = Modifier.size(32.dp)
+                            onClick = { menuExpanded = true }
                         ) {
                             Icon(
                                 imageVector = Icons.Default.MoreVert,
                                 contentDescription = "گزینه‌های باکس",
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                         DropdownMenu(
@@ -289,6 +290,32 @@ fun StudyBlockCard(
                                     color = MaterialTheme.colorScheme.onSecondaryContainer
                                 )
                             }
+                        }
+                    } else if (block.isContinuation) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "ادامه مبحث",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    if (isHighlightedNext) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primary,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "کار بعدی",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
                         }
                     }
                 }

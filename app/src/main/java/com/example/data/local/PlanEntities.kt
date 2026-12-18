@@ -23,6 +23,12 @@ enum class ReviewStageStatus(val labelFa: String) {
     MISSED("انجام نشده")
 }
 
+enum class TopicPhase(val labelFa: String) {
+    FIRST_ROUND_IN_PROGRESS("در حال مطالعه دور اول"),
+    FIRST_ROUND_COMPLETED("اتمام دور اول"),
+    IN_REVIEW("مرحله مرور")
+}
+
 class PlanTypeConverters {
     @TypeConverter
     fun fromBlockType(value: BlockType): String = value.name
@@ -37,6 +43,13 @@ class PlanTypeConverters {
     @TypeConverter
     fun toBlockStatus(raw: String): BlockStatus =
         enumValues<BlockStatus>().firstOrNull { it.name == raw } ?: BlockStatus.NOT_STARTED
+
+    @TypeConverter
+    fun fromTopicPhase(value: TopicPhase): String = value.name
+
+    @TypeConverter
+    fun toTopicPhase(raw: String): TopicPhase =
+        enumValues<TopicPhase>().firstOrNull { it.name == raw } ?: TopicPhase.FIRST_ROUND_IN_PROGRESS
 }
 
 @Entity(tableName = "subjects")
@@ -45,6 +58,27 @@ data class SubjectEntity(
     val name: String,
     val colorHex: Long,
     val createdAtMillis: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "study_topics",
+    indices = [
+        Index(value = ["subjectId"]),
+        Index(value = ["phase"])
+    ]
+)
+data class StudyTopicEntity(
+    @PrimaryKey val id: String,
+    val subjectId: String?,
+    val subjectName: String,
+    val subjectColorHex: Long,
+    val title: String,
+    val phase: String = TopicPhase.FIRST_ROUND_IN_PROGRESS.name,
+    val firstRoundCompletedAtMillis: Long? = null,
+    val firstRoundCompletedDateIso: String? = null,
+    val reviewOffsetsCsv: String = "1,3,7,40,90",
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val updatedAtMillis: Long = System.currentTimeMillis()
 )
 
 @Entity(
@@ -76,7 +110,9 @@ data class StudyBlockEntity(
     val actualStartEpochMillis: Long? = null,
     val actualEndEpochMillis: Long? = null,
     val pausedRemainingMillis: Long? = null,
-    val updatedAtMillis: Long = System.currentTimeMillis()
+    val updatedAtMillis: Long = System.currentTimeMillis(),
+    val topicId: String? = null,
+    val isContinuation: Boolean = false
 )
 
 @Entity(
@@ -100,7 +136,8 @@ data class StudiedTopicLogEntity(
     val qualityRating: Int? = null,
     val completionProgressPercent: Int? = null,
     val notes: String = "",
-    val studiedAtMillis: Long = System.currentTimeMillis()
+    val studiedAtMillis: Long = System.currentTimeMillis(),
+    val topicId: String? = null
 )
 
 @Entity(
@@ -132,5 +169,8 @@ data class ReviewScheduleEntity(
     val stage5DateIso: String? = null,
     val historyLog: String = "",
     val createdAtMillis: Long = System.currentTimeMillis(),
-    val updatedAtMillis: Long = System.currentTimeMillis()
+    val updatedAtMillis: Long = System.currentTimeMillis(),
+    val topicId: String? = null,
+    val stageOffsetsCsv: String = "1,3,7,40,90",
+    val anchoredAtMillis: Long? = null
 )

@@ -1,14 +1,19 @@
 package com.example.domain
 
 import androidx.room.withTransaction
+import com.example.core.calendar.ClockHelper
+import com.example.core.calendar.ClockSyncMode
 import com.example.core.calendar.JalaliDate
 import com.example.data.local.BlockStatus
 import com.example.data.local.BlockType
 import com.example.data.local.PlanDatabase
 import com.example.data.local.ReviewScheduleEntity
+import com.example.data.local.ReviewStageStatus
 import com.example.data.local.StudiedTopicLogEntity
 import com.example.data.local.StudyBlockEntity
+import com.example.data.local.StudyTopicEntity
 import com.example.data.local.SubjectEntity
+import com.example.data.local.TopicPhase
 import com.example.data.preferences.PersistedTimerState
 import com.example.data.preferences.SettingsDataStore
 import com.example.data.preferences.UserSettings
@@ -17,19 +22,27 @@ import com.example.ui.theme.SubjectPalette
 import kotlinx.coroutines.flow.Flow
 import java.util.UUID
 
+data class BlockCompletionResult(
+    val block: StudyBlockEntity,
+    val newlyCompleted: Boolean
+)
+
 class StudyRepository(
     private val database: PlanDatabase,
     private val settingsStore: SettingsDataStore
 ) {
     private val subjectDao = database.subjectDao()
+    private val topicDao = database.studyTopicDao()
     private val blockDao = database.studyBlockDao()
     private val topicLogDao = database.studiedTopicLogDao()
     private val reviewDao = database.reviewScheduleDao()
 
     val settingsFlow: Flow<UserSettings> = settingsStore.settingsFlow
     val timerStateFlow: Flow<PersistedTimerState> = settingsStore.timerStateFlow
+    val completedDayDatesFlow: Flow<Set<String>> = settingsStore.completedDayDatesFlow
 
     fun observeSubjects(): Flow<List<SubjectEntity>> = subjectDao.observeAllSubjects()
+    fun observeAllTopics(): Flow<List<StudyTopicEntity>> = topicDao.observeAllTopics()
     fun observeBlocksForDate(dateIso: String): Flow<List<StudyBlockEntity>> = blockDao.observeBlocksForDate(dateIso)
     fun observeBlocksInRange(startIso: String, endIso: String): Flow<List<StudyBlockEntity>> =
         blockDao.observeBlocksInRange(startIso, endIso)
@@ -54,6 +67,95 @@ class StudyRepository(
                 SubjectEntity(id = "sub_eng", name = "زبان انگلیسی", colorHex = SubjectPalette[5]),
             )
             subjectDao.insertSubjects(defaults)
+        }
+    }
+
+    /**
+     * Backfills StudyTopicEntity rows for legacy v1 records or imported v1 backups
+     * that do not yet have topicId linked. Idempotent and lossless.
+     */
+    suspend fun ensureLegacyTopicsBackfilled() {
+        database.withTransaction {
+            val existingTopics = topicDao.getAllTopicsOnce().toMutableList()
+            val blocks = blockDao.getAllBlocksOnce()
+            val logs = topicLogDao.getAllLogsOnce()
+            val reviews = reviewDao.getAllReviewsOnce()
+
+            fun findMatchingTopic(subjectId: String?, subjectName: String, title: String): StudyTopicEntity? {
+                val clean = title.trim()
+                return existingTopics.firstOrNull {
+                    it.title.equals(clean, ignoreCase = false) &&
+                        ((subjectId != null && it.subjectId == subjectId) || it.subjectName == subjectName)
+                }
+            }
+
+            // 1. Backfill from existing review schedules first
+            reviews.forEach { rev ->
+                if (rev.topicId == null) {
+                    val matched = findMatchingTopic(rev.subjectId, rev.subjectName, rev.topicTitle)
+                    val topic = matched ?: StudyTopicEntity(
+                        id = UUID.randomUUID().toString(),
+                        subjectId = rev.subjectId,
+                        subjectName = rev.subjectName,
+                        subjectColorHex = rev.subjectColorHex,
+                        title = rev.topicTitle.trim(),
+                        phase = if (rev.currentStage > 1 || hasAnyProcessedStage(rev)) {
+                            TopicPhase.IN_REVIEW.name
+                        } else {
+                            TopicPhase.FIRST_ROUND_COMPLETED.name
+                        },
+                        firstRoundCompletedAtMillis = rev.anchoredAtMillis ?: rev.createdAtMillis,
+                        firstRoundCompletedDateIso = rev.firstStudyDateIso,
+                        reviewOffsetsCsv = rev.stageOffsetsCsv,
+                        createdAtMillis = rev.createdAtMillis,
+                        updatedAtMillis = rev.updatedAtMillis
+                    ).also {
+                        existingTopics.add(it)
+                        topicDao.upsertTopic(it)
+                    }
+                    reviewDao.upsertReview(rev.copy(topicId = topic.id))
+                }
+            }
+
+            // 2. Backfill from study blocks
+            blocks.filter { it.type == BlockType.STUDY && it.topicTitle.isNotBlank() && it.topicId == null }
+                .forEach { block ->
+                    val matched = findMatchingTopic(block.subjectId, block.subjectName, block.topicTitle)
+                    val topic = matched ?: StudyTopicEntity(
+                        id = UUID.randomUUID().toString(),
+                        subjectId = block.subjectId,
+                        subjectName = block.subjectName,
+                        subjectColorHex = block.subjectColorHex,
+                        title = block.topicTitle.trim(),
+                        phase = TopicPhase.FIRST_ROUND_IN_PROGRESS.name,
+                        createdAtMillis = block.updatedAtMillis,
+                        updatedAtMillis = block.updatedAtMillis
+                    ).also {
+                        existingTopics.add(it)
+                        topicDao.upsertTopic(it)
+                    }
+                    blockDao.upsertBlock(block.copy(topicId = topic.id))
+                }
+
+            // 3. Backfill from topic logs
+            logs.filter { it.topicTitle.isNotBlank() && it.topicId == null }
+                .forEach { log ->
+                    val matched = findMatchingTopic(log.subjectId, log.subjectName, log.topicTitle)
+                    val topic = matched ?: StudyTopicEntity(
+                        id = UUID.randomUUID().toString(),
+                        subjectId = log.subjectId,
+                        subjectName = log.subjectName,
+                        subjectColorHex = log.subjectColorHex,
+                        title = log.topicTitle.trim(),
+                        phase = if (log.isReview) TopicPhase.IN_REVIEW.name else TopicPhase.FIRST_ROUND_IN_PROGRESS.name,
+                        createdAtMillis = log.studiedAtMillis,
+                        updatedAtMillis = log.studiedAtMillis
+                    ).also {
+                        existingTopics.add(it)
+                        topicDao.upsertTopic(it)
+                    }
+                    topicLogDao.upsertLogs(listOf(log.copy(topicId = topic.id)))
+                }
         }
     }
 
@@ -84,14 +186,17 @@ class StudyRepository(
         notes: String = "",
         isReviewSession: Boolean = false,
         reviewScheduleId: String? = null,
-        reviewStage: Int? = null
+        reviewStage: Int? = null,
+        existingTopicId: String? = null
     ): Result<StudyBlockEntity> {
-        val cleanTopic = topicTitle.trim()
-        if (cleanTopic.isEmpty()) {
+        val cleanTopicInput = topicTitle.trim()
+        if (existingTopicId == null && cleanTopicInput.isEmpty()) {
             return Result.failure(IllegalArgumentException("لطفاً مبحث مورد مطالعه را وارد کنید."))
         }
-        if (durationMinutes !in 45..120) {
-            return Result.failure(IllegalArgumentException("مدت باکس مطالعه باید بین ۴۵ تا ۱۲۰ دقیقه باشد."))
+        if (durationMinutes !in MIN_STUDY_MINUTES..MAX_STUDY_MINUTES) {
+            return Result.failure(
+                IllegalArgumentException("مدت باکس مطالعه باید بین ۱ تا ۲۴۰ دقیقه باشد.")
+            )
         }
         val endMinute = startMinuteOfDay + durationMinutes
         if (startMinuteOfDay < 0 || endMinute > 1440) {
@@ -103,6 +208,14 @@ class StudyRepository(
             return Result.failure(IllegalArgumentException("این ساعت با باکس دیگری در همین روز تداخل دارد."))
         }
 
+        val now = System.currentTimeMillis()
+        val (resolvedTopic, isContinuation) = resolveOrCreateTopic(
+            existingTopicId = existingTopicId,
+            subject = subject,
+            cleanTopicTitle = cleanTopicInput,
+            nowMillis = now
+        )
+
         val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
         val block = StudyBlockEntity(
             id = UUID.randomUUID().toString(),
@@ -112,18 +225,59 @@ class StudyRepository(
             durationMinutes = durationMinutes,
             endMinuteOfDay = endMinute,
             type = BlockType.STUDY,
-            subjectId = subject.id,
-            subjectName = subject.name,
-            subjectColorHex = subject.colorHex,
-            topicTitle = cleanTopic,
+            subjectId = resolvedTopic.subjectId ?: subject.id,
+            subjectName = resolvedTopic.subjectName,
+            subjectColorHex = resolvedTopic.subjectColorHex,
+            topicTitle = resolvedTopic.title,
             notes = notes.trim(),
             status = BlockStatus.NOT_STARTED,
             isReviewSession = isReviewSession,
             reviewScheduleId = reviewScheduleId,
-            reviewStage = reviewStage
+            reviewStage = reviewStage,
+            topicId = resolvedTopic.id,
+            isContinuation = isContinuation,
+            updatedAtMillis = now
         )
         blockDao.upsertBlock(block)
+        settingsStore.reopenDay(dateIso)
         return Result.success(block)
+    }
+
+    private suspend fun resolveOrCreateTopic(
+        existingTopicId: String?,
+        subject: SubjectEntity,
+        cleanTopicTitle: String,
+        nowMillis: Long
+    ): Pair<StudyTopicEntity, Boolean> {
+        if (!existingTopicId.isNullOrBlank()) {
+            val found = topicDao.getById(existingTopicId)
+            if (found != null) {
+                val updated = found.copy(updatedAtMillis = nowMillis)
+                topicDao.upsertTopic(updated)
+                return updated to true
+            }
+        }
+
+        val existingByTitle = topicDao.findBySubjectAndTitle(subject.id, cleanTopicTitle)
+        if (existingByTitle != null) {
+            val hasPriorBlocks = blockDao.getAllBlocksOnce().any { it.topicId == existingByTitle.id }
+            val updated = existingByTitle.copy(updatedAtMillis = nowMillis)
+            topicDao.upsertTopic(updated)
+            return updated to hasPriorBlocks
+        }
+
+        val created = StudyTopicEntity(
+            id = UUID.randomUUID().toString(),
+            subjectId = subject.id,
+            subjectName = subject.name,
+            subjectColorHex = subject.colorHex,
+            title = cleanTopicTitle,
+            phase = TopicPhase.FIRST_ROUND_IN_PROGRESS.name,
+            createdAtMillis = nowMillis,
+            updatedAtMillis = nowMillis
+        )
+        topicDao.upsertTopic(created)
+        return created to false
     }
 
     suspend fun addQuickBreakBlock(dateIso: String, durationMinutes: Int): Result<StudyBlockEntity> {
@@ -152,10 +306,14 @@ class StudyRepository(
             status = BlockStatus.NOT_STARTED
         )
         blockDao.upsertBlock(block)
+        settingsStore.reopenDay(dateIso)
         return Result.success(block)
     }
 
-    suspend fun addSuggestedReviewToToday(review: ReviewScheduleEntity, todayIso: String = JalaliDate.todayIso()): Result<StudyBlockEntity> {
+    suspend fun addSuggestedReviewToToday(
+        review: ReviewScheduleEntity,
+        todayIso: String = JalaliDate.todayIso()
+    ): Result<StudyBlockEntity> {
         val stage = review.currentStage
         if (stage > 5) {
             return Result.failure(IllegalStateException("تمام مراحل مرور این مبحث تکمیل شده است."))
@@ -171,6 +329,7 @@ class StudyRepository(
         if (ScheduleEngine.hasOverlap(existing, start, end)) {
             return Result.failure(IllegalArgumentException("در برنامه امروز فضای خالی بدون تداخل یافت نشد."))
         }
+        val now = System.currentTimeMillis()
         val nextOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
         val block = StudyBlockEntity(
             id = UUID.randomUUID().toString(),
@@ -188,9 +347,24 @@ class StudyRepository(
             status = BlockStatus.NOT_STARTED,
             isReviewSession = true,
             reviewScheduleId = review.id,
-            reviewStage = stage
+            reviewStage = stage,
+            topicId = review.topicId,
+            isContinuation = false,
+            updatedAtMillis = now
         )
         blockDao.upsertBlock(block)
+        if (!review.topicId.isNullOrBlank()) {
+            val topic = topicDao.getById(review.topicId)
+            if (topic != null && topic.phase == TopicPhase.FIRST_ROUND_COMPLETED.name) {
+                topicDao.upsertTopic(
+                    topic.copy(
+                        phase = TopicPhase.IN_REVIEW.name,
+                        updatedAtMillis = now
+                    )
+                )
+            }
+        }
+        settingsStore.reopenDay(todayIso)
         return Result.success(block)
     }
 
@@ -200,17 +374,19 @@ class StudyRepository(
         newDurationMinutes: Int,
         subject: SubjectEntity?,
         topicTitle: String,
-        notes: String
+        notes: String,
+        existingTopicId: String? = null
     ): Result<Unit> {
         val existing = blockDao.getBlockById(blockId)
             ?: return Result.failure(IllegalArgumentException("باکس مورد نظر یافت نشد."))
 
+        val cleanTitle = topicTitle.trim()
         if (existing.type == BlockType.STUDY) {
-            if (topicTitle.trim().isEmpty()) {
+            if (existingTopicId == null && cleanTitle.isEmpty()) {
                 return Result.failure(IllegalArgumentException("عنوان مبحث نمی‌تواند خالی باشد."))
             }
-            if (newDurationMinutes !in 45..120) {
-                return Result.failure(IllegalArgumentException("مدت مطالعه باید بین ۴۵ تا ۱۲۰ دقیقه باشد."))
+            if (newDurationMinutes !in MIN_STUDY_MINUTES..MAX_STUDY_MINUTES) {
+                return Result.failure(IllegalArgumentException("مدت مطالعه باید بین ۱ تا ۲۴۰ دقیقه باشد."))
             }
         }
         val newEnd = newStartMinute + newDurationMinutes
@@ -226,13 +402,51 @@ class StudyRepository(
             return Result.failure(IllegalArgumentException("ساعت شروع با باکس‌های قبلی تداخل دارد."))
         }
 
+        val now = System.currentTimeMillis()
+        var resolvedSubjectId = subject?.id ?: existing.subjectId
+        var resolvedSubjectName = subject?.name ?: existing.subjectName
+        var resolvedColorHex = subject?.colorHex ?: existing.subjectColorHex
+        var resolvedTopicTitle = if (existing.type == BlockType.STUDY) cleanTitle else existing.topicTitle
+        var resolvedTopicId = existing.topicId
+        var resolvedContinuation = existing.isContinuation
+
+        if (existing.type == BlockType.STUDY) {
+            if (!existingTopicId.isNullOrBlank()) {
+                val chosenTopic = topicDao.getById(existingTopicId)
+                if (chosenTopic != null) {
+                    resolvedTopicId = chosenTopic.id
+                    resolvedSubjectId = chosenTopic.subjectId ?: resolvedSubjectId
+                    resolvedSubjectName = chosenTopic.subjectName
+                    resolvedColorHex = chosenTopic.subjectColorHex
+                    resolvedTopicTitle = chosenTopic.title
+                    resolvedContinuation = true
+                }
+            } else if (existing.topicId == null || existing.topicTitle != cleanTitle || (subject != null && existing.subjectId != subject.id)) {
+                val effectiveSubject = subject ?: SubjectEntity(
+                    id = resolvedSubjectId ?: UUID.randomUUID().toString(),
+                    name = resolvedSubjectName,
+                    colorHex = resolvedColorHex
+                )
+                val (topic, isCont) = resolveOrCreateTopic(
+                    existingTopicId = null,
+                    subject = effectiveSubject,
+                    cleanTopicTitle = cleanTitle,
+                    nowMillis = now
+                )
+                resolvedTopicId = topic.id
+                resolvedContinuation = isCont
+            }
+        }
+
         val updatedTarget = existing.copy(
-            subjectId = subject?.id ?: existing.subjectId,
-            subjectName = subject?.name ?: existing.subjectName,
-            subjectColorHex = subject?.colorHex ?: existing.subjectColorHex,
-            topicTitle = if (existing.type == BlockType.STUDY) topicTitle.trim() else existing.topicTitle,
+            subjectId = resolvedSubjectId,
+            subjectName = resolvedSubjectName,
+            subjectColorHex = resolvedColorHex,
+            topicTitle = resolvedTopicTitle,
             notes = notes.trim(),
-            updatedAtMillis = System.currentTimeMillis()
+            topicId = resolvedTopicId,
+            isContinuation = resolvedContinuation,
+            updatedAtMillis = now
         )
         val replacedList = dayBlocks.map { if (it.id == blockId) updatedTarget else it }
         val rippled = ScheduleEngine.updateBlockAndRippleSubsequent(
@@ -293,6 +507,7 @@ class StudyRepository(
                     actualStartEpochMillis = null,
                     actualEndEpochMillis = null,
                     pausedRemainingMillis = null,
+                    isContinuation = src.topicId != null,
                     updatedAtMillis = System.currentTimeMillis()
                 )
                 workingTarget.add(cloned)
@@ -301,6 +516,7 @@ class StudyRepository(
         }
         if (toInsert.isNotEmpty()) {
             blockDao.upsertBlocks(toInsert)
+            settingsStore.reopenDay(targetIso)
         }
         return Result.success(toInsert.size)
     }
@@ -342,6 +558,7 @@ class StudyRepository(
         }
         if (movedList.isNotEmpty()) {
             blockDao.upsertBlocks(movedList)
+            settingsStore.reopenDay(targetIso)
         }
         return Result.success(movedList.size)
     }
@@ -350,7 +567,6 @@ class StudyRepository(
         val block = blockDao.getBlockById(blockId)
             ?: return Result.failure(IllegalArgumentException("باکس یافت نشد."))
 
-        // Ensure no other block remains stuck IN_PROGRESS
         val currentlyActive = blockDao.getActiveBlockOnce()
         if (currentlyActive != null && currentlyActive.id != blockId) {
             return Result.failure(IllegalStateException("در حال حاضر تایمر «${currentlyActive.subjectName}» فعال است. ابتدا آن را متوقف یا تکمیل کنید."))
@@ -426,14 +642,45 @@ class StudyRepository(
     suspend fun markBlockCompleted(
         blockId: String,
         completedAtMillis: Long = System.currentTimeMillis()
-    ): StudyBlockEntity? {
+    ): StudyBlockEntity? = markBlockCompletedWithStatus(blockId, completedAtMillis)?.block
+
+    suspend fun markBlockCompletedWithStatus(
+        blockId: String,
+        completedAtMillis: Long = System.currentTimeMillis()
+    ): BlockCompletionResult? {
         return database.withTransaction {
             val block = blockDao.getBlockById(blockId) ?: return@withTransaction null
             val alreadyCompleted = block.status == BlockStatus.COMPLETED
+
+            if (alreadyCompleted) {
+                val timer = settingsStore.getTimerStateOnce()
+                if (timer.blockId == blockId) {
+                    settingsStore.clearTimerState()
+                }
+                return@withTransaction BlockCompletionResult(block = block, newlyCompleted = false)
+            }
+
+            var resolvedTopicId = block.topicId
+            if (block.type == BlockType.STUDY && resolvedTopicId.isNullOrBlank() && block.topicTitle.isNotBlank()) {
+                val existingTopic = topicDao.findBySubjectAndTitle(block.subjectId, block.topicTitle.trim())
+                val topic = existingTopic ?: StudyTopicEntity(
+                    id = UUID.randomUUID().toString(),
+                    subjectId = block.subjectId,
+                    subjectName = block.subjectName,
+                    subjectColorHex = block.subjectColorHex,
+                    title = block.topicTitle.trim(),
+                    phase = if (block.isReviewSession) TopicPhase.IN_REVIEW.name else TopicPhase.FIRST_ROUND_IN_PROGRESS.name,
+                    createdAtMillis = completedAtMillis,
+                    updatedAtMillis = completedAtMillis
+                ).also { topicDao.upsertTopic(it) }
+                resolvedTopicId = topic.id
+            }
+
             val completedBlock = block.copy(
                 status = BlockStatus.COMPLETED,
                 actualEndEpochMillis = block.actualEndEpochMillis ?: completedAtMillis,
                 pausedRemainingMillis = null,
+                topicId = resolvedTopicId,
                 updatedAtMillis = completedAtMillis
             )
             blockDao.upsertBlock(completedBlock)
@@ -443,50 +690,178 @@ class StudyRepository(
                 settingsStore.clearTimerState()
             }
 
-            if (block.type == BlockType.STUDY && !alreadyCompleted) {
+            if (completedBlock.type == BlockType.STUDY) {
                 // 1. Automatically record in StudiedTopicLogEntity (deduplicated by blockId)
                 val logEntry = StudiedTopicLogEntity(
                     id = UUID.randomUUID().toString(),
-                    blockId = block.id,
-                    dateIso = block.dateIso,
-                    subjectId = block.subjectId,
-                    subjectName = block.subjectName,
-                    subjectColorHex = block.subjectColorHex,
-                    topicTitle = block.topicTitle,
-                    durationMinutes = block.durationMinutes,
-                    isReview = block.isReviewSession,
-                    reviewStage = block.reviewStage,
-                    qualityRating = block.qualityRating,
-                    completionProgressPercent = block.completionProgressPercent,
-                    notes = block.notes,
-                    studiedAtMillis = completedAtMillis
+                    blockId = completedBlock.id,
+                    dateIso = completedBlock.dateIso,
+                    subjectId = completedBlock.subjectId,
+                    subjectName = completedBlock.subjectName,
+                    subjectColorHex = completedBlock.subjectColorHex,
+                    topicTitle = completedBlock.topicTitle,
+                    durationMinutes = completedBlock.durationMinutes,
+                    isReview = completedBlock.isReviewSession,
+                    reviewStage = completedBlock.reviewStage,
+                    qualityRating = completedBlock.qualityRating,
+                    completionProgressPercent = completedBlock.completionProgressPercent,
+                    notes = completedBlock.notes,
+                    studiedAtMillis = completedAtMillis,
+                    topicId = resolvedTopicId
                 )
                 topicLogDao.insertLogIgnore(logEntry)
 
-                // 2. Spaced repetition integration
-                if (block.isReviewSession && block.reviewScheduleId != null && block.reviewStage != null) {
-                    val schedule = reviewDao.getById(block.reviewScheduleId)
+                // 2. Spaced repetition integration:
+                // Only advance review stages if this IS a review session.
+                // NEVER auto-create a review schedule while the topic is still in Round 1!
+                if (completedBlock.isReviewSession && completedBlock.reviewScheduleId != null && completedBlock.reviewStage != null) {
+                    val schedule = reviewDao.getById(completedBlock.reviewScheduleId)
                     if (schedule != null) {
                         val updatedSchedule = ScheduleEngine.updateReviewStage(
                             schedule = schedule,
-                            stage = block.reviewStage,
+                            stage = completedBlock.reviewStage,
                             completed = true,
-                            actionDateIso = block.dateIso,
-                            note = block.notes
+                            actionDateIso = completedBlock.dateIso,
+                            note = completedBlock.notes
                         )
                         reviewDao.upsertReview(updatedSchedule)
                     }
-                } else if (!block.isReviewSession) {
-                    // New initial study -> create independent 1-3-7-40-90 cycle (unique per sourceBlockId)
-                    val newSchedule = ScheduleEngine.createInitialReviewSchedule(
-                        id = UUID.randomUUID().toString(),
-                        block = completedBlock
-                    )
-                    reviewDao.insertIgnore(newSchedule)
+                    val linkedTopicId = resolvedTopicId ?: schedule?.topicId
+                    if (!linkedTopicId.isNullOrBlank()) {
+                        topicDao.getById(linkedTopicId)?.let { t ->
+                            if (t.phase != TopicPhase.IN_REVIEW.name) {
+                                topicDao.upsertTopic(
+                                    t.copy(phase = TopicPhase.IN_REVIEW.name, updatedAtMillis = completedAtMillis)
+                                )
+                            }
+                        }
+                    }
+                } else if (!resolvedTopicId.isNullOrBlank()) {
+                    topicDao.getById(resolvedTopicId)?.let { t ->
+                        topicDao.upsertTopic(t.copy(updatedAtMillis = completedAtMillis))
+                    }
                 }
             }
-            completedBlock
+            BlockCompletionResult(block = completedBlock, newlyCompleted = true)
         }
+    }
+
+    /**
+     * Explicitly marks Round 1 of a topic as finished, recording exact completion date/time
+     * and creating/anchoring its customizable spaced repetition schedule strictly from that date.
+     */
+    suspend fun completeFirstRoundForTopic(
+        topicId: String,
+        customOffsets: List<Int>? = null,
+        nowMillis: Long = System.currentTimeMillis(),
+        clockSyncMode: ClockSyncMode = ClockSyncMode.DEVICE
+    ): Result<ReviewScheduleEntity> {
+        return database.withTransaction {
+            val topic = topicDao.getById(topicId)
+                ?: return@withTransaction Result.failure(IllegalArgumentException("مبحث مورد نظر یافت نشد."))
+
+            val completedDateIso = ClockHelper.currentIsoDate(clockSyncMode, nowMillis)
+            val offsetsCsv = if (customOffsets != null) {
+                ScheduleEngine.formatOffsetsCsv(customOffsets)
+            } else {
+                ScheduleEngine.formatOffsetsCsv(ScheduleEngine.parseOffsetsCsv(topic.reviewOffsetsCsv))
+            }
+
+            val existingSchedule = reviewDao.getByTopicId(topic.id)
+            val alreadyStartedReviews = existingSchedule != null && hasAnyProcessedStage(existingSchedule)
+            val nextPhase = if (alreadyStartedReviews) {
+                TopicPhase.IN_REVIEW.name
+            } else {
+                TopicPhase.FIRST_ROUND_COMPLETED.name
+            }
+
+            val updatedTopic = topic.copy(
+                phase = nextPhase,
+                firstRoundCompletedAtMillis = nowMillis,
+                firstRoundCompletedDateIso = completedDateIso,
+                reviewOffsetsCsv = offsetsCsv,
+                updatedAtMillis = nowMillis
+            )
+            topicDao.upsertTopic(updatedTopic)
+
+            val allTopicBlocks = blockDao.getAllBlocksOnce()
+                .filter { it.topicId == topic.id && !it.isReviewSession && it.status == BlockStatus.COMPLETED }
+                .sortedByDescending { it.actualEndEpochMillis ?: it.updatedAtMillis }
+            val sourceBlockId = allTopicBlocks.firstOrNull()?.id ?: "topic_${topic.id}"
+
+            val schedule = if (existingSchedule != null) {
+                val parsedOffsets = ScheduleEngine.parseOffsetsCsv(offsetsCsv)
+                ScheduleEngine.recalculateReviewScheduleOffsets(
+                    schedule = existingSchedule.copy(
+                        firstStudyDateIso = completedDateIso,
+                        anchoredAtMillis = nowMillis,
+                        updatedAtMillis = nowMillis
+                    ),
+                    newOffsets = parsedOffsets
+                )
+            } else {
+                ScheduleEngine.createReviewScheduleFromTopicCompletion(
+                    id = UUID.randomUUID().toString(),
+                    topic = updatedTopic,
+                    sourceBlockId = sourceBlockId,
+                    completedDateIso = completedDateIso,
+                    completedAtMillis = nowMillis
+                )
+            }
+            reviewDao.upsertReview(schedule)
+            Result.success(schedule)
+        }
+    }
+
+    suspend fun updateTopicReviewOffsets(topicId: String, newOffsets: List<Int>): Result<Unit> {
+        return database.withTransaction {
+            val topic = topicDao.getById(topicId)
+                ?: return@withTransaction Result.failure(IllegalArgumentException("مبحث یافت نشد."))
+            val offsetsCsv = ScheduleEngine.formatOffsetsCsv(newOffsets)
+            topicDao.upsertTopic(
+                topic.copy(
+                    reviewOffsetsCsv = offsetsCsv,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+            )
+            val existingSchedule = reviewDao.getByTopicId(topicId)
+            if (existingSchedule != null) {
+                val updatedSchedule = ScheduleEngine.recalculateReviewScheduleOffsets(
+                    schedule = existingSchedule,
+                    newOffsets = ScheduleEngine.parseOffsetsCsv(offsetsCsv)
+                )
+                reviewDao.upsertReview(updatedSchedule)
+            }
+            Result.success(Unit)
+        }
+    }
+
+    suspend fun updateReviewOffsets(reviewId: String, newOffsets: List<Int>): Result<Unit> {
+        val existing = reviewDao.getById(reviewId)
+            ?: return Result.failure(IllegalArgumentException("برنامه مرور یافت نشد."))
+        val updated = ScheduleEngine.recalculateReviewScheduleOffsets(existing, newOffsets)
+        reviewDao.upsertReview(updated)
+        if (!existing.topicId.isNullOrBlank()) {
+            topicDao.getById(existing.topicId)?.let { topic ->
+                topicDao.upsertTopic(
+                    topic.copy(
+                        reviewOffsetsCsv = updated.stageOffsetsCsv,
+                        updatedAtMillis = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+        return Result.success(Unit)
+    }
+
+    private fun hasAnyProcessedStage(rev: ReviewScheduleEntity): Boolean {
+        return listOf(
+            rev.stage1Status,
+            rev.stage2Status,
+            rev.stage3Status,
+            rev.stage4Status,
+            rev.stage5Status
+        ).any { it != ReviewStageStatus.PENDING.name }
     }
 
     suspend fun saveCompletionFeedback(
@@ -527,6 +902,18 @@ class StudyRepository(
             note = note
         )
         reviewDao.upsertReview(updated)
+        if (!existing.topicId.isNullOrBlank()) {
+            topicDao.getById(existing.topicId)?.let { topic ->
+                if (topic.phase == TopicPhase.FIRST_ROUND_COMPLETED.name) {
+                    topicDao.upsertTopic(
+                        topic.copy(
+                            phase = TopicPhase.IN_REVIEW.name,
+                            updatedAtMillis = System.currentTimeMillis()
+                        )
+                    )
+                }
+            }
+        }
     }
 
     suspend fun updateReviewTopic(reviewId: String, subjectName: String, topicTitle: String): Result<Unit> {
@@ -544,12 +931,37 @@ class StudyRepository(
                 updatedAtMillis = System.currentTimeMillis()
             )
         )
+        if (!existing.topicId.isNullOrBlank()) {
+            topicDao.getById(existing.topicId)?.let { topic ->
+                topicDao.upsertTopic(
+                    topic.copy(
+                        subjectName = cleanSubject,
+                        title = cleanTopic,
+                        updatedAtMillis = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
         return Result.success(Unit)
     }
 
     suspend fun deleteReview(reviewId: String) {
         reviewDao.deleteById(reviewId)
     }
+
+    suspend fun completeDay(dateIso: String) {
+        settingsStore.markDayCompleted(dateIso)
+    }
+
+    suspend fun reopenDay(dateIso: String) {
+        settingsStore.reopenDay(dateIso)
+    }
+
+    suspend fun isDayCompleted(dateIso: String): Boolean =
+        settingsStore.isDayCompleted(dateIso)
+
+    suspend fun getCompletedDayDatesOnce(): Set<String> =
+        settingsStore.getCompletedDayDatesOnce()
 
     suspend fun exportBackupPayload(): BackupPayload {
         val settings = settingsStore.getSettingsOnce()
@@ -558,7 +970,9 @@ class StudyRepository(
             blocks = blockDao.getAllBlocksOnce(),
             topicLogs = topicLogDao.getAllLogsOnce(),
             reviews = reviewDao.getAllReviewsOnce(),
-            studyDayStartMinute = settings.studyDayStartMinute
+            studyDayStartMinute = settings.studyDayStartMinute,
+            studyTopics = topicDao.getAllTopicsOnce(),
+            completedDayDates = settingsStore.getCompletedDayDatesOnce()
         )
     }
 
@@ -570,8 +984,12 @@ class StudyRepository(
                 blockDao.clearAllBlocks()
                 topicLogDao.clearAllLogs()
                 reviewDao.clearAllReviews()
+                topicDao.clearAllTopics()
                 if (payload.subjects.isNotEmpty()) {
                     subjectDao.insertSubjects(payload.subjects)
+                }
+                if (payload.studyTopics.isNotEmpty()) {
+                    topicDao.upsertTopics(payload.studyTopics)
                 }
                 if (payload.blocks.isNotEmpty()) {
                     blockDao.upsertBlocks(payload.blocks)
@@ -584,7 +1002,9 @@ class StudyRepository(
                 }
             }
             settingsStore.setStudyDayStartMinute(payload.studyDayStartMinute)
+            settingsStore.setCompletedDayDates(payload.completedDayDates)
             ensureDefaultSubjects()
+            ensureLegacyTopicsBackfilled()
             Result.success(payload.blocks.size + payload.reviews.size)
         } catch (e: Exception) {
             Result.failure(e)
@@ -606,11 +1026,22 @@ class StudyRepository(
     suspend fun getAllBlocksOnce(): List<StudyBlockEntity> =
         blockDao.getAllBlocksOnce()
 
+    suspend fun getAllTopicsOnce(): List<StudyTopicEntity> =
+        topicDao.getAllTopicsOnce()
+
+    suspend fun getTopicById(topicId: String): StudyTopicEntity? =
+        topicDao.getById(topicId)
+
     suspend fun setThemeMode(mode: com.example.ui.theme.ThemeMode) = settingsStore.setThemeMode(mode)
     suspend fun setStudyDayStartMinute(minute: Int) = settingsStore.setStudyDayStartMinute(minute)
     suspend fun setSoundEnabled(enabled: Boolean) = settingsStore.setSoundEnabled(enabled)
     suspend fun setVibrationEnabled(enabled: Boolean) = settingsStore.setVibrationEnabled(enabled)
     suspend fun setLastCloudSyncMillis(ts: Long) = settingsStore.setLastCloudSyncMillis(ts)
-    suspend fun setClockSyncMode(mode: com.example.core.calendar.ClockSyncMode) = settingsStore.setClockSyncMode(mode)
+    suspend fun setClockSyncMode(mode: ClockSyncMode) = settingsStore.setClockSyncMode(mode)
     suspend fun setAlarmSound(uri: String?, title: String) = settingsStore.setAlarmSound(uri, title)
+
+    companion object {
+        const val MIN_STUDY_MINUTES = 1
+        const val MAX_STUDY_MINUTES = 240
+    }
 }

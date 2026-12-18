@@ -100,11 +100,14 @@ import com.example.core.calendar.toPersianDigits
 import com.example.data.local.SubjectEntity
 import com.example.data.preferences.UserSettings
 import com.example.timer.AlarmSoundManager
-import com.example.timer.TimerAlarmScheduler
+import com.example.timer.BackgroundReliabilityHelper
 import com.example.ui.theme.SubjectPalette
 import com.example.ui.theme.ThemeMode
 import com.example.ui.viewmodel.CloudMetaUiState
 import com.example.ui.viewmodel.CloudSyncViewModel
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -297,10 +300,19 @@ fun SettingsScreen(
 
                 // Clock Sync, Alarm Sound, Vibration & Permissions
                 item {
-                    val hasNotif = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-                    } else true
-                    val hasExact = TimerAlarmScheduler.canScheduleExactAlarms(context)
+                    val lifecycleOwner = LocalLifecycleOwner.current
+                    var reliability by remember {
+                        mutableStateOf(BackgroundReliabilityHelper.checkStatus(context))
+                    }
+                    DisposableEffect(lifecycleOwner, context) {
+                        val obs = LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_RESUME) {
+                                reliability = BackgroundReliabilityHelper.checkStatus(context)
+                            }
+                        }
+                        lifecycleOwner.lifecycle.addObserver(obs)
+                        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+                    }
 
                     SettingsSectionCard(title = "همگام‌سازی ساعت، آلارم و مجوزها") {
                         Text(
@@ -448,7 +460,7 @@ fun SettingsScreen(
                             }
                         }
 
-                        if (!hasNotif && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        if (!reliability.hasNotificationsPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             OutlinedButton(
                                 onClick = { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
                                 modifier = Modifier.fillMaxWidth()
@@ -456,14 +468,39 @@ fun SettingsScreen(
                                 Text("فعال‌سازی مجوز اعلان‌ها")
                             }
                         }
-                        if (!hasExact && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        if (!reliability.hasExactAlarmPermission) {
                             OutlinedButton(
-                                onClick = { context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM)) },
+                                onClick = { BackgroundReliabilityHelper.openExactAlarmSettings(context) },
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text("تنظیم مجوز آلارم دقیق در سیستم")
                             }
                         }
+                        if (!reliability.hasFullScreenIntentPermission) {
+                            OutlinedButton(
+                                onClick = { BackgroundReliabilityHelper.openFullScreenIntentSettings(context) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("اجازه نمایش صفحه آلارم روی قفل صفحه")
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = { BackgroundReliabilityHelper.openBatteryOptimizationSettings(context) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                if (reliability.isIgnoringBatteryOptimizations) {
+                                    "بهینه‌سازی باتری: نامحدود (تأیید شده ✓)"
+                                } else {
+                                    "تنظیم بهینه‌سازی باتری برای زنگ مطمئن پس‌زمینه"
+                                }
+                            )
+                        }
+                        Text(
+                            text = "نکته: در گوشی‌های شیائومی، سامسونگ و هواوی، برای زنگ زدن سر وقت در حالت قفل صفحه، گزینه «شروع خودکار / Auto-start» و «بدون محدودیت باتری» را در تنظیمات برنامه فعال نگه دارید.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
 
@@ -659,14 +696,13 @@ private fun CloudBackupSection(onShowMessage: (String) -> Unit) {
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(
-                            onClick = { authErrorMessage = null },
-                            modifier = Modifier.size(24.dp)
+                            onClick = { authErrorMessage = null }
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = "بستن پیام خطا",
                                 tint = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }

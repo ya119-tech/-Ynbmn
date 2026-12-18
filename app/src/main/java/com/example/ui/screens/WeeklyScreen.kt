@@ -54,6 +54,7 @@ import com.example.core.calendar.toPersianDigits
 import com.example.data.local.BlockStatus
 import com.example.data.local.BlockType
 import com.example.data.local.StudyBlockEntity
+import com.example.data.local.StudyTopicEntity
 import com.example.data.local.SubjectEntity
 import com.example.data.preferences.UserSettings
 import com.example.ui.components.BlockEditorSheet
@@ -66,12 +67,13 @@ fun WeeklyScreen(
     selectedDayIso: String,
     allBlocks: List<StudyBlockEntity>,
     subjects: List<SubjectEntity>,
+    existingTopics: List<StudyTopicEntity>,
     settings: UserSettings,
     onShiftWeek: (Int) -> Unit,
     onSelectDay: (String) -> Unit,
-    onAddStudyBlock: (String, Int, Int, SubjectEntity, String, String) -> Unit,
+    onAddStudyBlock: (String, Int, Int, SubjectEntity, String, String, String?) -> Unit,
     onAddQuickBreak: (String, Int) -> Unit,
-    onUpdateBlock: (String, Int, Int, SubjectEntity?, String, String) -> Unit,
+    onUpdateBlock: (String, Int, Int, SubjectEntity?, String, String, String?) -> Unit,
     onDeleteBlock: (String) -> Unit,
     onCreateSubject: (String, Long) -> Unit,
     onCopyDay: (sourceIso: String, targetIso: String) -> Unit,
@@ -373,6 +375,7 @@ fun WeeklyScreen(
             dateIso = selectedDayIso,
             existingBlocks = selectedDayBlocks,
             subjects = subjects,
+            existingTopics = existingTopics,
             defaultStartMinute = settings.studyDayStartMinute,
             editingBlock = editingBlock,
             onDismiss = {
@@ -380,8 +383,8 @@ fun WeeklyScreen(
                 editingBlock = null
             },
             onCreateSubject = onCreateSubject,
-            onSaveNew = { start, dur, subj, topic, notes ->
-                onAddStudyBlock(selectedDayIso, start, dur, subj, topic, notes)
+            onSaveNew = { start, dur, subj, topic, notes, topicId ->
+                onAddStudyBlock(selectedDayIso, start, dur, subj, topic, notes, topicId)
             },
             onSaveEdit = onUpdateBlock
         )

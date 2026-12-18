@@ -61,6 +61,9 @@ class SettingsDataStore(private val context: Context) {
         val PENDING_START_ALARM_BLOCK_ID = stringPreferencesKey("pending_start_alarm_block_id")
         val PENDING_START_ALARM_AT = longPreferencesKey("pending_start_alarm_at")
         val ACKNOWLEDGED_START_ALARM_KEYS = stringSetPreferencesKey("acknowledged_start_alarm_keys")
+
+        val COMPLETED_DAY_DATES = stringSetPreferencesKey("completed_day_dates")
+        val PENDING_FINISHED_BLOCK_ID = stringPreferencesKey("pending_finished_block_id")
     }
 
     val settingsFlow: Flow<UserSettings> = context.planPrefsDataStore.data.map { prefs ->
@@ -89,9 +92,54 @@ class SettingsDataStore(private val context: Context) {
         )
     }
 
+    val completedDayDatesFlow: Flow<Set<String>> = context.planPrefsDataStore.data.map { prefs ->
+        prefs[Keys.COMPLETED_DAY_DATES].orEmpty()
+    }
+
     suspend fun getSettingsOnce(): UserSettings = settingsFlow.first()
 
     suspend fun getTimerStateOnce(): PersistedTimerState = timerStateFlow.first()
+
+    suspend fun getCompletedDayDatesOnce(): Set<String> = completedDayDatesFlow.first()
+
+    suspend fun isDayCompleted(dateIso: String): Boolean =
+        dateIso in getCompletedDayDatesOnce()
+
+    suspend fun markDayCompleted(dateIso: String) {
+        context.planPrefsDataStore.edit { prefs ->
+            val current = prefs[Keys.COMPLETED_DAY_DATES].orEmpty().toMutableSet()
+            current.add(dateIso)
+            prefs[Keys.COMPLETED_DAY_DATES] = current
+        }
+    }
+
+    suspend fun reopenDay(dateIso: String) {
+        context.planPrefsDataStore.edit { prefs ->
+            val current = prefs[Keys.COMPLETED_DAY_DATES].orEmpty().toMutableSet()
+            if (current.remove(dateIso)) {
+                prefs[Keys.COMPLETED_DAY_DATES] = current
+            }
+        }
+    }
+
+    suspend fun setCompletedDayDates(dates: Set<String>) {
+        context.planPrefsDataStore.edit { prefs ->
+            prefs[Keys.COMPLETED_DAY_DATES] = dates
+        }
+    }
+
+    suspend fun setPendingFinishedBlockId(blockId: String?) {
+        context.planPrefsDataStore.edit { prefs ->
+            if (blockId.isNullOrBlank()) {
+                prefs.remove(Keys.PENDING_FINISHED_BLOCK_ID)
+            } else {
+                prefs[Keys.PENDING_FINISHED_BLOCK_ID] = blockId
+            }
+        }
+    }
+
+    suspend fun getPendingFinishedBlockId(): String? =
+        context.planPrefsDataStore.data.first()[Keys.PENDING_FINISHED_BLOCK_ID]
 
     suspend fun setThemeMode(mode: ThemeMode) {
         context.planPrefsDataStore.edit { it[Keys.THEME_MODE] = mode.name }
@@ -186,7 +234,6 @@ class SettingsDataStore(private val context: Context) {
         context.planPrefsDataStore.edit { prefs ->
             val current = prefs[Keys.ACKNOWLEDGED_START_ALARM_KEYS].orEmpty().toMutableSet()
             current.add(alarmKey)
-            // Keep bounded to recent 100 entries
             val trimmed = if (current.size > 100) current.toList().takeLast(100).toSet() else current
             prefs[Keys.ACKNOWLEDGED_START_ALARM_KEYS] = trimmed
         }

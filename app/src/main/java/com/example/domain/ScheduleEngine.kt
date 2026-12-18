@@ -1,19 +1,22 @@
 package com.example.domain
 
 import com.example.core.calendar.JalaliDate
+import com.example.core.calendar.toPersianDigits
 import com.example.data.local.BlockStatus
-import com.example.data.local.BlockType
 import com.example.data.local.ReviewScheduleEntity
 import com.example.data.local.ReviewStageStatus
 import com.example.data.local.StudyBlockEntity
+import com.example.data.local.StudyTopicEntity
 
 /**
  * Pure domain engine for schedule conflict detection, smart ripple shifting,
- * drag-and-drop reflowing, and 1-3-7-40-90 day spaced repetition calculations.
+ * drag-and-drop reflowing, and configurable spaced repetition calculations.
  */
 object ScheduleEngine {
 
     val REVIEW_STAGE_OFFSETS = listOf(1, 3, 7, 40, 90)
+    const val DEFAULT_OFFSETS_CSV = "1,3,7,40,90"
+
     val REVIEW_STAGE_LABELS = listOf(
         "مرور اول (۱ روز بعد)",
         "مرور دوم (۳ روز بعد)",
@@ -29,6 +32,30 @@ object ScheduleEngine {
         4 -> "مرور چهارم"
         5 -> "مرور پنجم"
         else -> "تکمیل شده"
+    }
+
+    fun stageLabelWithOffset(stage: Int, offsetDays: Int): String =
+        "${stageShortLabel(stage)} (${offsetDays.toPersianDigits()} روز بعد)"
+
+    fun parseOffsetsCsv(csv: String?): List<Int> {
+        if (csv.isNullOrBlank()) return REVIEW_STAGE_OFFSETS
+        val parsed = csv.split(',', '،', ';', '-', ' ')
+            .mapNotNull { it.trim().toIntOrNull() }
+            .filter { it >= 1 }
+            .take(5)
+        if (parsed.isEmpty()) return REVIEW_STAGE_OFFSETS
+        val result = parsed.toMutableList()
+        while (result.size < 5) {
+            result.add(REVIEW_STAGE_OFFSETS[result.size])
+        }
+        return result
+    }
+
+    fun formatOffsetsCsv(offsets: List<Int>): String {
+        val normalized = (0 until 5).map { idx ->
+            offsets.getOrElse(idx) { REVIEW_STAGE_OFFSETS[idx] }.coerceIn(1, 3650)
+        }
+        return normalized.joinToString(",")
     }
 
     fun hasOverlap(
@@ -60,7 +87,6 @@ object ScheduleEngine {
         return if (lastEnd + durationMinutes <= 1440) {
             lastEnd
         } else {
-            // Look for an earlier gap starting from defaultDayStartMinute
             var cursor = defaultDayStartMinute
             for (block in active) {
                 if (cursor + durationMinutes <= block.startMinuteOfDay) {
@@ -150,10 +176,12 @@ object ScheduleEngine {
 
     fun createInitialReviewSchedule(
         id: String,
-        block: StudyBlockEntity
+        block: StudyBlockEntity,
+        offsetsCsv: String = DEFAULT_OFFSETS_CSV
     ): ReviewScheduleEntity {
+        val offsets = parseOffsetsCsv(offsetsCsv)
         val firstIso = block.dateIso
-        val stage1Due = JalaliDate.plusDaysIso(firstIso, REVIEW_STAGE_OFFSETS[0])
+        val stage1Due = JalaliDate.plusDaysIso(firstIso, offsets[0])
         return ReviewScheduleEntity(
             id = id,
             sourceBlockId = block.id,
@@ -164,13 +192,75 @@ object ScheduleEngine {
             firstStudyDateIso = firstIso,
             currentStage = 1,
             nextDueDateIso = stage1Due,
-            historyLog = "مطالعه اولیه در ${JalaliDate.fromIso(firstIso).formatMedium()}"
+            historyLog = "مطالعه اولیه در ${JalaliDate.fromIso(firstIso).formatMedium()}",
+            topicId = block.topicId,
+            stageOffsetsCsv = formatOffsetsCsv(offsets),
+            anchoredAtMillis = block.actualEndEpochMillis ?: block.updatedAtMillis
+        )
+    }
+
+    /**
+     * Creates a spaced-repetition review schedule strictly anchored to the exact moment
+     * the user completed the first study round of the topic (NOT its first session date).
+     */
+    fun createReviewScheduleFromTopicCompletion(
+        id: String,
+        topic: StudyTopicEntity,
+        sourceBlockId: String,
+        completedDateIso: String,
+        completedAtMillis: Long
+    ): ReviewScheduleEntity {
+        val offsets = parseOffsetsCsv(topic.reviewOffsetsCsv)
+        val normalizedCsv = formatOffsetsCsv(offsets)
+        val stage1Due = JalaliDate.plusDaysIso(completedDateIso, offsets[0])
+        return ReviewScheduleEntity(
+            id = id,
+            sourceBlockId = sourceBlockId,
+            subjectId = topic.subjectId,
+            subjectName = topic.subjectName,
+            subjectColorHex = topic.subjectColorHex,
+            topicTitle = topic.title,
+            firstStudyDateIso = completedDateIso,
+            currentStage = 1,
+            nextDueDateIso = stage1Due,
+            historyLog = "اتمام دور اول در ${JalaliDate.fromIso(completedDateIso).formatMedium()}",
+            createdAtMillis = completedAtMillis,
+            updatedAtMillis = completedAtMillis,
+            topicId = topic.id,
+            stageOffsetsCsv = normalizedCsv,
+            anchoredAtMillis = completedAtMillis
+        )
+    }
+
+    fun recalculateReviewScheduleOffsets(
+        schedule: ReviewScheduleEntity,
+        newOffsets: List<Int>
+    ): ReviewScheduleEntity {
+        val normalizedCsv = formatOffsetsCsv(newOffsets)
+        val offsets = parseOffsetsCsv(normalizedCsv)
+        val statuses = listOf(
+            schedule.stage1Status,
+            schedule.stage2Status,
+            schedule.stage3Status,
+            schedule.stage4Status,
+            schedule.stage5Status
+        )
+        val nextIndex = statuses.indexOfFirst { it == ReviewStageStatus.PENDING.name }
+        val nextDueIso = if (nextIndex == -1) {
+            null
+        } else {
+            JalaliDate.plusDaysIso(schedule.firstStudyDateIso, offsets[nextIndex])
+        }
+        return schedule.copy(
+            stageOffsetsCsv = normalizedCsv,
+            nextDueDateIso = nextDueIso,
+            updatedAtMillis = System.currentTimeMillis()
         )
     }
 
     /**
      * Marks the given stage (1..5) as COMPLETED or MISSED, records the date relative to
-     * firstStudyDateIso, and advances currentStage & nextDueDateIso to the next pending stage.
+     * firstStudyDateIso (round-1 completion anchor), and advances currentStage & nextDueDateIso.
      */
     fun updateReviewStage(
         schedule: ReviewScheduleEntity,
@@ -179,6 +269,7 @@ object ScheduleEngine {
         actionDateIso: String = JalaliDate.todayIso(),
         note: String = ""
     ): ReviewScheduleEntity {
+        val offsets = parseOffsetsCsv(schedule.stageOffsetsCsv)
         val statusStr = if (completed) ReviewStageStatus.COMPLETED.name else ReviewStageStatus.MISSED.name
         val jalaliAction = JalaliDate.fromIso(actionDateIso).formatMedium()
         val entryText = buildString {
@@ -220,7 +311,7 @@ object ScheduleEngine {
         val nextDueIso = if (nextIndex == -1) {
             null
         } else {
-            JalaliDate.plusDaysIso(schedule.firstStudyDateIso, REVIEW_STAGE_OFFSETS[nextIndex])
+            JalaliDate.plusDaysIso(schedule.firstStudyDateIso, offsets[nextIndex])
         }
 
         return schedule.copy(
@@ -236,8 +327,13 @@ object ScheduleEngine {
         )
     }
 
-    fun stageDueDateIso(firstStudyDateIso: String, stage: Int): String {
-        val offset = REVIEW_STAGE_OFFSETS.getOrElse(stage - 1) { 1 }
-        return JalaliDate.plusDaysIso(firstStudyDateIso, offset)
+    fun stageDueDateIso(
+        anchorDateIso: String,
+        stage: Int,
+        offsetsCsv: String = DEFAULT_OFFSETS_CSV
+    ): String {
+        val offsets = parseOffsetsCsv(offsetsCsv)
+        val offset = offsets.getOrElse(stage - 1) { 1 }
+        return JalaliDate.plusDaysIso(anchorDateIso, offset)
     }
 }

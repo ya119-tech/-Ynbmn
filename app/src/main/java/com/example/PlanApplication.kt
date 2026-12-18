@@ -26,6 +26,7 @@ class PlanApplication : Application() {
         TimerNotificationHelper.ensureChannels(this)
         applicationScope.launch {
             repository.ensureDefaultSubjects()
+            repository.ensureLegacyTopicsBackfilled()
             timerController.restoreAfterBootOrLaunch()
         }
     }

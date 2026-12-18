@@ -14,10 +14,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -52,7 +54,8 @@ fun CompletionFeedbackDialog(
     nextBlock: StudyBlockEntity? = null,
     onDismiss: () -> Unit,
     onSaveFeedback: (blockId: String, quality: Int?, progress: Int?, notes: String) -> Unit,
-    onConfirmAndStartNext: ((completedBlockId: String, quality: Int?, progress: Int?, notes: String, nextBlockId: String) -> Unit)? = null
+    onChooseNext: (completedBlockId: String, quality: Int?, progress: Int?, notes: String, nextBlockId: String) -> Unit,
+    onFinishDay: (completedBlockId: String, dateIso: String, quality: Int?, progress: Int?, notes: String) -> Unit
 ) {
     var quality by remember { mutableIntStateOf(block.qualityRating ?: 4) }
     var progress by remember { mutableIntStateOf(block.completionProgressPercent ?: 100) }
@@ -82,8 +85,9 @@ fun CompletionFeedbackDialog(
                     )
                     Column {
                         Text(
-                            text = if (block.type == BlockType.BREAK) "پایان زمان استراحت!" else "باکس مطالعه تکمیل شد!",
-                            style = MaterialTheme.typography.titleLarge
+                            text = if (block.type == BlockType.BREAK) "زمان استراحت به پایان رسید" else "زمان مطالعه به پایان رسید",
+                            style = MaterialTheme.typography.titleLarge,
+                            modifier = Modifier.testTag("completion_dialog_title")
                         )
                         Text(
                             text = if (block.type == BlockType.BREAK) block.subjectName else "${block.subjectName} • ${block.topicTitle}",
@@ -97,9 +101,9 @@ fun CompletionFeedbackDialog(
                 if (block.type == BlockType.STUDY) {
                     Text(
                         text = if (block.isReviewSession) {
-                            "مرور ثبت شد و مرحله بعدی برنامه مرور هوشمند به‌روزرسانی گردید."
+                            "جلسه مرور در تاریخچه مبحث ثبت شد."
                         } else {
-                            "مبحث در «مباحث مطالعه‌شده امروز» ثبت شد و مرورهای ۱، ۳، ۷، ۴۰ و ۹۰ روزه زمان‌بندی شدند."
+                            "زمان این جلسه به مبحث اضافه شد. مرور خودکار تنها پس از «اتمام دور اول مطالعه» ایجاد می‌شود."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -116,7 +120,7 @@ fun CompletionFeedbackDialog(
                                 contentDescription = "امتیاز $star",
                                 tint = if (star <= quality) Color(0xFFF59E0B) else MaterialTheme.colorScheme.outline,
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(36.dp)
                                     .clickable { quality = star }
                                     .padding(2.dp)
                             )
@@ -151,7 +155,7 @@ fun CompletionFeedbackDialog(
                     )
                 } else {
                     Text(
-                        text = "زمان استراحت تمام شد. آماده شروع فعالیت بعدی هستی!",
+                        text = "زمان استراحت تمام شد. صدای آلارم با انتخاب گزینه زیر متوقف می‌شود.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -159,6 +163,7 @@ fun CompletionFeedbackDialog(
 
                 if (nextBlock != null) {
                     val nextAccent = Color(nextBlock.subjectColorHex)
+                    val gapMinutes = (nextBlock.startMinuteOfDay - block.endMinuteOfDay).coerceAtLeast(0)
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
@@ -180,7 +185,11 @@ fun CompletionFeedbackDialog(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Text(
-                                    text = "نوبت فعالیت بعدی:",
+                                    text = if (nextBlock.type == BlockType.BREAK) {
+                                        "فعالیت بعدی: استراحت آماده شروع است"
+                                    } else {
+                                        "فعالیت بعدی در برنامه امروز:"
+                                    },
                                     style = MaterialTheme.typography.labelLarge,
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.Bold
@@ -201,19 +210,26 @@ fun CompletionFeedbackDialog(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
+                            if (gapMinutes > 0) {
+                                Text(
+                                    text = "فاصله زمانی تا فعالیت بعدی: ${formatDurationMinutes(gapMinutes)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                )
+                            }
                         }
                     }
                 }
 
                 Spacer(Modifier.height(2.dp))
-                if (nextBlock != null && onConfirmAndStartNext != null) {
+                if (nextBlock != null) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Button(
                             onClick = {
-                                onConfirmAndStartNext(
+                                onChooseNext(
                                     block.id,
                                     if (block.type == BlockType.STUDY) quality else null,
                                     if (block.type == BlockType.STUDY) progress else null,
@@ -228,15 +244,15 @@ fun CompletionFeedbackDialog(
                         ) {
                             Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(Modifier.width(4.dp))
-                            Text("تأیید و شروع کار بعدی")
+                            Text("کار بعدی")
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.End
-                        ) {
-                            if (block.type == BlockType.STUDY) {
+                        if (block.type == BlockType.STUDY) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
                                 TextButton(onClick = onDismiss) {
-                                    Text("بعداً")
+                                    Text("بستن")
                                 }
                                 OutlinedButton(
                                     onClick = { onSaveFeedback(block.id, quality, progress, notes) },
@@ -244,34 +260,48 @@ fun CompletionFeedbackDialog(
                                 ) {
                                     Text("فقط ثبت ارزیابی")
                                 }
-                            } else {
-                                TextButton(onClick = onDismiss) {
-                                    Text("فعلاً بستن")
-                                }
                             }
                         }
                     }
                 } else {
-                    Row(
+                    Column(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.End
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        Button(
+                            onClick = {
+                                onFinishDay(
+                                    block.id,
+                                    block.dateIso,
+                                    if (block.type == BlockType.STUDY) quality else null,
+                                    if (block.type == BlockType.STUDY) progress else null,
+                                    notes
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF15803D)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("finish_day_dialog_button"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Default.DoneAll, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("اتمام برنامه روز")
+                        }
                         if (block.type == BlockType.STUDY) {
-                            TextButton(onClick = onDismiss) {
-                                Text("بعداً")
-                            }
-                            Button(
-                                onClick = { onSaveFeedback(block.id, quality, progress, notes) },
-                                shape = RoundedCornerShape(12.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
                             ) {
-                                Text("ثبت ارزیابی")
-                            }
-                        } else {
-                            Button(
-                                onClick = onDismiss,
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Text("باشه")
+                                TextButton(onClick = onDismiss) {
+                                    Text("بستن")
+                                }
+                                OutlinedButton(
+                                    onClick = { onSaveFeedback(block.id, quality, progress, notes) },
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text("ثبت ارزیابی")
+                                }
                             }
                         }
                     }

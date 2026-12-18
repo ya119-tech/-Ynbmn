@@ -122,11 +122,14 @@ fun PlanAppRoot(
     }
 
     val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val completedDayDates by viewModel.completedDayDates.collectAsStateWithLifecycle()
     val currentClockLabel by viewModel.currentClockLabel.collectAsStateWithLifecycle()
     val subjects by viewModel.subjects.collectAsStateWithLifecycle()
+    val allTopics by viewModel.allTopics.collectAsStateWithLifecycle()
     val selectedHomeDate by viewModel.selectedHomeDateIso.collectAsStateWithLifecycle()
     val homeBlocks by viewModel.homeBlocks.collectAsStateWithLifecycle()
     val activeTimer by viewModel.activeTimerState.collectAsStateWithLifecycle()
+    val readyNextStudyBlock by viewModel.readyNextStudyBlock.collectAsStateWithLifecycle()
     val weekAnchor by viewModel.selectedWeekAnchorIso.collectAsStateWithLifecycle()
     val selectedWeekDay by viewModel.selectedWeekDayIso.collectAsStateWithLifecycle()
     val allBlocks by viewModel.allBlocks.collectAsStateWithLifecycle()
@@ -235,15 +238,26 @@ fun PlanAppRoot(
                                 selectedDateIso = selectedHomeDate,
                                 blocks = homeBlocks,
                                 subjects = subjects,
+                                existingTopics = allTopics,
                                 settings = settings,
                                 currentClockLabel = currentClockLabel,
                                 activeTimer = activeTimer,
                                 dueReviewsToday = dueReviewsToday,
+                                isDayCompleted = selectedHomeDate in completedDayDates,
+                                readyNextStudyBlock = readyNextStudyBlock,
                                 onSelectToday = viewModel::selectTodayHome,
                                 onSelectTomorrow = viewModel::selectTomorrowHome,
                                 onSelectDate = viewModel::selectHomeDate,
-                                onAddStudyBlock = { start, dur, subj, topic, notes ->
-                                    viewModel.addStudyBlock(selectedHomeDate, start, dur, subj, topic, notes)
+                                onAddStudyBlock = { start, dur, subj, topic, notes, existingTopicId ->
+                                    viewModel.addStudyBlock(
+                                        selectedHomeDate,
+                                        start,
+                                        dur,
+                                        subj,
+                                        topic,
+                                        notes,
+                                        existingTopicId
+                                    )
                                 },
                                 onAddQuickBreak = { dur ->
                                     viewModel.addQuickBreak(selectedHomeDate, dur)
@@ -265,6 +279,8 @@ fun PlanAppRoot(
                                     viewModel.moveIncompleteToTomorrow(selectedHomeDate)
                                 },
                                 onAddReviewToToday = viewModel::addSuggestedReviewToToday,
+                                onReopenDay = { viewModel.reopenDay(selectedHomeDate) },
+                                onClearReadyNextBlock = viewModel::clearReadyNextStudyBlock,
                                 onOpenSettings = { showSettings = true },
                                 onNavigateToTodayTopics = {
                                     archiveInitialTab = 0
@@ -278,6 +294,7 @@ fun PlanAppRoot(
                                 selectedDayIso = selectedWeekDay,
                                 allBlocks = allBlocks,
                                 subjects = subjects,
+                                existingTopics = allTopics,
                                 settings = settings,
                                 onShiftWeek = viewModel::shiftWeek,
                                 onSelectDay = viewModel::selectWeekDay,
@@ -294,9 +311,14 @@ fun PlanAppRoot(
 
                             PlanTab.REVIEWS -> ReviewsScreen(
                                 reviews = allReviews,
+                                allTopics = allTopics,
+                                allTopicLogs = allTopicLogs,
+                                settings = settings,
                                 onAddToToday = viewModel::addSuggestedReviewToToday,
                                 onMarkStage = viewModel::markReviewStage,
                                 onUpdateTopic = viewModel::updateReviewTopic,
+                                onUpdateReviewOffsets = viewModel::updateReviewOffsets,
+                                onCompleteFirstRound = viewModel::completeFirstRoundForTopic,
                                 onDeleteReview = viewModel::deleteReview,
                                 modifier = Modifier.weight(1f)
                             )
@@ -305,8 +327,13 @@ fun PlanAppRoot(
                                 todayTopicLogs = todayTopicLogs,
                                 allTopicLogs = allTopicLogs,
                                 allBlocks = allBlocks,
+                                allTopics = allTopics,
+                                allReviews = allReviews,
+                                settings = settings,
                                 initialTab = archiveInitialTab,
                                 onTabReset = { archiveInitialTab = 0 },
+                                onCompleteFirstRound = viewModel::completeFirstRoundForTopic,
+                                onUpdateTopicOffsets = viewModel::updateTopicReviewOffsets,
                                 modifier = Modifier.weight(1f)
                             )
 
@@ -333,16 +360,15 @@ fun PlanAppRoot(
             )
         }
 
-        // Global completion & sequential next-activity dialog
+        // Global completion & sequential next-activity / finish-day dialog
         completedEvent?.let { event ->
             CompletionFeedbackDialog(
                 block = event.block,
                 nextBlock = event.nextBlock,
                 onDismiss = viewModel::dismissCompletedPrompt,
                 onSaveFeedback = viewModel::saveCompletionFeedback,
-                onConfirmAndStartNext = { completedId, quality, progress, notes, nextId ->
-                    viewModel.confirmCompletedAndStartNext(completedId, quality, progress, notes, nextId)
-                }
+                onChooseNext = viewModel::chooseNextAfterCompletion,
+                onFinishDay = viewModel::finishDayAfterCompletion
             )
         }
     }

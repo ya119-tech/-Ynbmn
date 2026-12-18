@@ -8,6 +8,10 @@ import com.example.core.calendar.toPersianDigits
 import com.example.data.local.BlockStatus
 import com.example.data.local.BlockType
 import com.example.data.local.StudyBlockEntity
+import com.example.data.local.StudyTopicEntity
+import com.example.data.local.TopicPhase
+import com.example.domain.BackupPayload
+import com.example.domain.JsonBackupSerializer
 import com.example.domain.ScheduleEngine
 import com.example.timer.AlarmSoundManager
 import com.example.timer.TimerController
@@ -96,6 +100,40 @@ class ExampleUnitTest {
     }
 
     @Test
+    fun topic_completion_anchors_reviews_strictly_to_completion_date_with_custom_offsets() {
+        val topic = StudyTopicEntity(
+            id = "top_1",
+            subjectId = "s_bio",
+            subjectName = "زیست",
+            subjectColorHex = 0xFF10B981L,
+            title = "تنفس سلولی",
+            phase = TopicPhase.FIRST_ROUND_COMPLETED.name,
+            firstRoundCompletedAtMillis = 1_765_800_000_000L,
+            firstRoundCompletedDateIso = "2026-12-15",
+            reviewOffsetsCsv = "2,5,10,30,60"
+        )
+        var schedule = ScheduleEngine.createReviewScheduleFromTopicCompletion(
+            id = "rev_top_1",
+            topic = topic,
+            sourceBlockId = "blk_last",
+            completedDateIso = "2026-12-15",
+            completedAtMillis = 1_765_800_000_000L
+        )
+        assertEquals("2026-12-15", schedule.firstStudyDateIso)
+        assertEquals("2,5,10,30,60", schedule.stageOffsetsCsv)
+        assertEquals("2026-12-17", schedule.nextDueDateIso) // +2 days from Dec 15
+
+        // Update custom offsets -> stage 1 recalculates relative to Dec 15
+        schedule = ScheduleEngine.recalculateReviewScheduleOffsets(schedule, listOf(4, 8, 15, 45, 90))
+        assertEquals("4,8,15,45,90", schedule.stageOffsetsCsv)
+        assertEquals("2026-12-19", schedule.nextDueDateIso) // +4 days from Dec 15
+
+        schedule = ScheduleEngine.updateReviewStage(schedule, 1, completed = true, actionDateIso = "2026-12-19")
+        assertEquals(2, schedule.currentStage)
+        assertEquals("2026-12-23", schedule.nextDueDateIso) // +8 days from Dec 15
+    }
+
+    @Test
     fun overlap_and_ripple_shifting_work_correctly() {
         val b1 = StudyBlockEntity(
             id = "b1", dateIso = "2026-12-14", sortOrder = 0,
@@ -154,34 +192,36 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun find_next_pending_block_returns_sequential_not_started_block() {
-        val completed = StudyBlockEntity(
-            id = "b1", dateIso = "2026-12-14", sortOrder = 0,
-            startMinuteOfDay = 480, durationMinutes = 60, endMinuteOfDay = 540,
-            type = BlockType.STUDY, subjectId = "s1", subjectName = "ریاضی",
-            subjectColorHex = 1L, topicTitle = "تابع", status = BlockStatus.COMPLETED
+    fun find_next_pending_block_ignores_empty_gaps_and_returns_null_only_on_last_pending() {
+        // 08:00-09:00 Biology (completed), 09:00-10:30 EMPTY GAP, 10:30-11:30 Physics, 11:30-12:00 GAP, 12:00-13:00 Chem
+        val bio = StudyBlockEntity(
+            id = "bio", dateIso = "2026-12-14", sortOrder = 0,
+            startMinuteOfDay = 8 * 60, durationMinutes = 60, endMinuteOfDay = 9 * 60,
+            type = BlockType.STUDY, subjectId = "s1", subjectName = "زیست",
+            subjectColorHex = 1L, topicTitle = "ژنتیک", status = BlockStatus.COMPLETED
         )
-        val cancelled = StudyBlockEntity(
-            id = "b2", dateIso = "2026-12-14", sortOrder = 1,
-            startMinuteOfDay = 540, durationMinutes = 15, endMinuteOfDay = 555,
-            type = BlockType.BREAK, subjectId = null, subjectName = "استراحت",
-            subjectColorHex = 2L, topicTitle = "", status = BlockStatus.CANCELLED
-        )
-        val nextBreak = StudyBlockEntity(
-            id = "b3", dateIso = "2026-12-14", sortOrder = 2,
-            startMinuteOfDay = 555, durationMinutes = 15, endMinuteOfDay = 570,
-            type = BlockType.BREAK, subjectId = null, subjectName = "استراحت",
-            subjectColorHex = 2L, topicTitle = "", status = BlockStatus.NOT_STARTED
-        )
-        val nextStudy = StudyBlockEntity(
-            id = "b4", dateIso = "2026-12-14", sortOrder = 3,
-            startMinuteOfDay = 570, durationMinutes = 60, endMinuteOfDay = 630,
+        val phys = StudyBlockEntity(
+            id = "phys", dateIso = "2026-12-14", sortOrder = 1,
+            startMinuteOfDay = 10 * 60 + 30, durationMinutes = 60, endMinuteOfDay = 11 * 60 + 30,
             type = BlockType.STUDY, subjectId = "s2", subjectName = "فیزیک",
-            subjectColorHex = 3L, topicTitle = "سینماتیک", status = BlockStatus.NOT_STARTED
+            subjectColorHex = 2L, topicTitle = "الکتریسیته", status = BlockStatus.NOT_STARTED
+        )
+        val chem = StudyBlockEntity(
+            id = "chem", dateIso = "2026-12-14", sortOrder = 2,
+            startMinuteOfDay = 12 * 60, durationMinutes = 60, endMinuteOfDay = 13 * 60,
+            type = BlockType.STUDY, subjectId = "s3", subjectName = "شیمی",
+            subjectColorHex = 3L, topicTitle = "محلول‌ها", status = BlockStatus.NOT_STARTED
         )
 
-        val picked = TimerController.findNextPendingBlock(listOf(completed, cancelled, nextBreak, nextStudy), completed)
-        assertEquals("b3", picked?.id)
+        // After bio finishes despite 90m empty gap -> next block MUST be phys (not null!)
+        assertEquals("phys", TimerController.findNextPendingBlock(listOf(bio, phys, chem), bio)?.id)
+
+        // After phys completes despite 30m empty gap -> next block MUST be chem (not null!)
+        val physDone = phys.copy(status = BlockStatus.COMPLETED)
+        assertEquals("chem", TimerController.findNextPendingBlock(listOf(bio, physDone, chem), physDone)?.id)
+
+        // ONLY after final pending block chem completes -> null ("اتمام برنامه روز")
+        val chemDone = chem.copy(status = BlockStatus.COMPLETED)
+        assertNull(TimerController.findNextPendingBlock(listOf(bio, physDone, chemDone), chemDone))
     }
 }
-

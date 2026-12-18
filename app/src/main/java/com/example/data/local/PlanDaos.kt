@@ -123,6 +123,9 @@ interface ReviewScheduleDao {
     @Query("SELECT * FROM review_schedules WHERE sourceBlockId = :blockId LIMIT 1")
     suspend fun getBySourceBlockId(blockId: String): ReviewScheduleEntity?
 
+    @Query("SELECT * FROM review_schedules WHERE topicId = :topicId LIMIT 1")
+    suspend fun getByTopicId(topicId: String): ReviewScheduleEntity?
+
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertIgnore(review: ReviewScheduleEntity): Long
 
@@ -135,6 +138,36 @@ interface ReviewScheduleDao {
     @Query("DELETE FROM review_schedules WHERE id = :id")
     suspend fun deleteById(id: String)
 
+    @Query("DELETE FROM review_schedules WHERE topicId = :topicId")
+    suspend fun deleteByTopicId(topicId: String)
+
     @Query("DELETE FROM review_schedules")
     suspend fun clearAllReviews()
+}
+
+@Dao
+interface StudyTopicDao {
+    @Query("SELECT * FROM study_topics ORDER BY updatedAtMillis DESC")
+    fun observeAllTopics(): Flow<List<StudyTopicEntity>>
+
+    @Query("SELECT * FROM study_topics ORDER BY updatedAtMillis DESC")
+    suspend fun getAllTopicsOnce(): List<StudyTopicEntity>
+
+    @Query("SELECT * FROM study_topics WHERE id = :id LIMIT 1")
+    suspend fun getById(id: String): StudyTopicEntity?
+
+    @Query("SELECT * FROM study_topics WHERE ((:subjectId IS NULL AND subjectId IS NULL) OR subjectId = :subjectId) AND title = :title LIMIT 1")
+    suspend fun findBySubjectAndTitle(subjectId: String?, title: String): StudyTopicEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTopic(topic: StudyTopicEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTopics(topics: List<StudyTopicEntity>)
+
+    @Query("DELETE FROM study_topics WHERE id = :id")
+    suspend fun deleteById(id: String)
+
+    @Query("DELETE FROM study_topics")
+    suspend fun clearAllTopics()
 }

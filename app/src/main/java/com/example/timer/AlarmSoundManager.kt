@@ -3,8 +3,10 @@ package com.example.timer
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.media.Ringtone
 import android.media.RingtoneManager
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,6 +18,7 @@ object AlarmSoundManager {
 
     private val lock = Any()
     private var mediaPlayer: MediaPlayer? = null
+    private var fallbackRingtone: Ringtone? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var autoStopRunnable: Runnable? = null
 
@@ -36,7 +39,7 @@ object AlarmSoundManager {
         context: Context,
         customUriString: String?,
         looping: Boolean = true,
-        autoStopMs: Long = DEFAULT_ALARM_DURATION_MS
+        autoStopMs: Long? = DEFAULT_ALARM_DURATION_MS
     ) {
         val primaryUri = resolveAlarmUri(context, customUriString) ?: return
         val fallbackUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
@@ -48,18 +51,27 @@ object AlarmSoundManager {
                 || (fallbackUri != null && fallbackUri != primaryUri && tryStartMediaPlayer(context.applicationContext, fallbackUri, looping))
             if (started) {
                 _isPlaying.value = true
-                val stopper = Runnable {
-                    synchronized(lock) {
-                        stopInternal()
+                if (autoStopMs != null && autoStopMs > 0L) {
+                    val stopper = Runnable {
+                        synchronized(lock) {
+                            stopInternal()
+                        }
                     }
+                    autoStopRunnable = stopper
+                    mainHandler.postDelayed(stopper, autoStopMs)
                 }
-                autoStopRunnable = stopper
-                mainHandler.postDelayed(stopper, autoStopMs)
             } else {
                 // Final fallback via Ringtone API
                 runCatching {
                     val ringtone = RingtoneManager.getRingtone(context.applicationContext, fallbackUri ?: primaryUri)
-                    ringtone?.play()
+                    if (ringtone != null) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            ringtone.isLooping = looping
+                        }
+                        ringtone.play()
+                        fallbackRingtone = ringtone
+                        _isPlaying.value = true
+                    }
                 }
             }
         }
@@ -120,6 +132,14 @@ object AlarmSoundManager {
             runCatching { player.release() }
         }
         mediaPlayer = null
+        fallbackRingtone?.let { ringtone ->
+            runCatching {
+                if (ringtone.isPlaying) {
+                    ringtone.stop()
+                }
+            }
+        }
+        fallbackRingtone = null
         _isPlaying.value = false
     }
 }

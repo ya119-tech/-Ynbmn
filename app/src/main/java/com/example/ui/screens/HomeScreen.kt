@@ -1,14 +1,9 @@
 package com.example.ui.screens
 
 import android.Manifest
-import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Build
-import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -33,8 +28,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Coffee
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.MoveDown
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
@@ -47,11 +44,11 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -61,7 +58,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -70,19 +66,23 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
-import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.core.calendar.ClockHelper
 import com.example.core.calendar.JalaliDate
 import com.example.core.calendar.formatDurationMinutes
+import com.example.core.calendar.formatMinuteOfDay
 import com.example.core.calendar.toPersianDigits
 import com.example.data.local.BlockStatus
 import com.example.data.local.BlockType
 import com.example.data.local.ReviewScheduleEntity
 import com.example.data.local.StudyBlockEntity
+import com.example.data.local.StudyTopicEntity
 import com.example.data.local.SubjectEntity
 import com.example.data.preferences.UserSettings
 import com.example.domain.ScheduleEngine
-import com.example.timer.TimerAlarmScheduler
+import com.example.timer.BackgroundReliabilityHelper
 import com.example.ui.components.BlockEditorSheet
 import com.example.ui.components.JalaliDatePickerDialog
 import com.example.ui.components.StudyBlockCard
@@ -95,16 +95,19 @@ fun HomeScreen(
     selectedDateIso: String,
     blocks: List<StudyBlockEntity>,
     subjects: List<SubjectEntity>,
+    existingTopics: List<StudyTopicEntity>,
     settings: UserSettings,
     currentClockLabel: String,
     activeTimer: ActiveTimerUiState?,
     dueReviewsToday: List<ReviewScheduleEntity>,
+    isDayCompleted: Boolean,
+    readyNextStudyBlock: StudyBlockEntity?,
     onSelectToday: () -> Unit,
     onSelectTomorrow: () -> Unit,
     onSelectDate: (String) -> Unit,
-    onAddStudyBlock: (Int, Int, SubjectEntity, String, String) -> Unit,
+    onAddStudyBlock: (Int, Int, SubjectEntity, String, String, String?) -> Unit,
     onAddQuickBreak: (Int) -> Unit,
-    onUpdateBlock: (String, Int, Int, SubjectEntity?, String, String) -> Unit,
+    onUpdateBlock: (String, Int, Int, SubjectEntity?, String, String, String?) -> Unit,
     onReorderBlocks: (List<StudyBlockEntity>) -> Unit,
     onDeleteBlock: (String) -> Unit,
     onCreateSubject: (String, Long) -> Unit,
@@ -115,11 +118,14 @@ fun HomeScreen(
     onCancelTimer: (String) -> Unit,
     onMoveIncompleteToTomorrow: () -> Unit,
     onAddReviewToToday: (ReviewScheduleEntity) -> Unit,
+    onReopenDay: () -> Unit,
+    onClearReadyNextBlock: () -> Unit,
     onOpenSettings: () -> Unit,
     onNavigateToTodayTopics: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val todayIso = remember(settings.clockSyncMode) { ClockHelper.currentIsoDate(settings.clockSyncMode) }
     val tomorrowIso = remember(todayIso) { JalaliDate.plusDaysIso(todayIso, 1) }
 
@@ -128,21 +134,24 @@ fun HomeScreen(
     var showDatePicker by remember { mutableStateOf(false) }
     var showMoveConfirmDialog by remember { mutableStateOf(false) }
 
-    var hasNotifPermission by remember {
-        mutableStateOf(
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
-            } else true
-        )
+    var reliabilityStatus by remember {
+        mutableStateOf(BackgroundReliabilityHelper.checkStatus(context))
     }
-    var hasExactAlarmPermission by remember {
-        mutableStateOf(TimerAlarmScheduler.canScheduleExactAlarms(context))
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                reliabilityStatus = BackgroundReliabilityHelper.checkStatus(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { granted ->
-        hasNotifPermission = granted
+    ) {
+        reliabilityStatus = BackgroundReliabilityHelper.checkStatus(context)
     }
 
     // Mutable local drag list synced with Room emissions
@@ -269,9 +278,19 @@ fun HomeScreen(
                 }
             }
 
-            // Permission reminder banner if needed
-            if (!hasNotifPermission || !hasExactAlarmPermission) {
+            // Permission & background-alarm reliability banner
+            if (!reliabilityStatus.isFullyReliable) {
                 item {
+                    val promptText = when {
+                        !reliabilityStatus.hasNotificationsPermission ->
+                            "برای دریافت هشدار پایان مطالعه، مجوز اعلان را فعال کنید."
+                        !reliabilityStatus.hasExactAlarmPermission ->
+                            "برای اجرای دقیق آلارم در حالت قفل صفحه، مجوز آلارم دقیق را تأیید کنید."
+                        !reliabilityStatus.hasFullScreenIntentPermission ->
+                            "برای نمایش صفحه هشدار هنگام قفل بودن گوشی، دسترسی تمام‌صفحه اعلان را فعال کنید."
+                        else ->
+                            "برای زنگ زدن مطمئن در پس‌زمینه و خاموش بودن صفحه، بهینه‌سازی باتری را برای Plan روی «نامحدود» بگذارید."
+                    }
                     Card(
                         colors = CardDefaults.cardColors(
                             containerColor = MaterialTheme.colorScheme.secondaryContainer
@@ -296,24 +315,129 @@ fun HomeScreen(
                                     tint = MaterialTheme.colorScheme.onSecondaryContainer
                                 )
                                 Text(
-                                    text = if (!hasNotifPermission) {
-                                        "برای دریافت هشدار پایان مطالعه، مجوز اعلان را فعال کنید."
-                                    } else {
-                                        "برای اجرای دقیق آلارم در حالت قفل صفحه، مجوز آلارم دقیق را تأیید کنید."
-                                    },
+                                    text = promptText,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSecondaryContainer
                                 )
                             }
                             TextButton(onClick = {
-                                if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                } else if (!hasExactAlarmPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                    context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM))
+                                when {
+                                    !reliabilityStatus.hasNotificationsPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+                                        notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    !reliabilityStatus.hasExactAlarmPermission ->
+                                        BackgroundReliabilityHelper.openExactAlarmSettings(context)
+                                    !reliabilityStatus.hasFullScreenIntentPermission ->
+                                        BackgroundReliabilityHelper.openFullScreenIntentSettings(context)
+                                    else ->
+                                        BackgroundReliabilityHelper.openBatteryOptimizationSettings(context)
                                 }
-                                hasExactAlarmPermission = TimerAlarmScheduler.canScheduleExactAlarms(context)
+                                reliabilityStatus = BackgroundReliabilityHelper.checkStatus(context)
                             }) {
-                                Text("فعال‌سازی")
+                                Text("تنظیم")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Completed day banner (only shown after user taps «اتمام برنامه روز»)
+            if (isDayCompleted) {
+                item {
+                    Card(
+                        shape = MaterialTheme.shapes.medium,
+                        colors = CardDefaults.cardColors(
+                            containerColor = Color(0xFF16A34A).copy(alpha = 0.14f)
+                        ),
+                        modifier = Modifier.testTag("day_completed_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.DoneAll,
+                                    contentDescription = null,
+                                    tint = Color(0xFF15803D)
+                                )
+                                Column {
+                                    Text(
+                                        text = "برنامه این روز به پایان رسیده است",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = Color(0xFF15803D),
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "آلارم‌های باقی‌مانده این روز متوقف شده‌اند.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            TextButton(onClick = onReopenDay) {
+                                Text("بازگشایی")
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Highlighted Next Study Block banner when chosen via «کار بعدی»
+            if (readyNextStudyBlock != null &&
+                readyNextStudyBlock.dateIso == selectedDateIso &&
+                activeTimer == null
+            ) {
+                item {
+                    Card(
+                        shape = MaterialTheme.shapes.medium,
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.primaryContainer
+                        ),
+                        modifier = Modifier.testTag("ready_next_study_banner")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "کار بعدی آماده شروع:",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "${readyNextStudyBlock.subjectName} — ${readyNextStudyBlock.topicTitle}",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Text(
+                                text = "ساعت ${formatMinuteOfDay(readyNextStudyBlock.startMinuteOfDay)} تا ${formatMinuteOfDay(readyNextStudyBlock.endMinuteOfDay)} (${formatDurationMinutes(readyNextStudyBlock.durationMinutes)})",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                TextButton(onClick = onClearReadyNextBlock) {
+                                    Text("بستن")
+                                }
+                                Spacer(Modifier.width(6.dp))
+                                Button(onClick = { onStartTimer(readyNextStudyBlock.id) }) {
+                                    Icon(Icons.Default.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("شروع مطالعه")
+                                }
                             }
                         }
                     }
@@ -538,7 +662,7 @@ fun HomeScreen(
                                 style = MaterialTheme.typography.titleMedium
                             )
                             Text(
-                                text = "با دکمه «+ باکس مطالعه» اولین جلسه ۴۵ تا ۱۲۰ دقیقه‌ای خود را بسازید یا استراحت آماده اضافه کنید.",
+                                text = "با دکمه «+ باکس مطالعه» اولین جلسه خود را بسازید یا استراحت آماده اضافه کنید.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -590,11 +714,12 @@ fun HomeScreen(
                     StudyBlockCard(
                         block = block,
                         isDragging = isDragging,
+                        isHighlightedNext = readyNextStudyBlock?.id == block.id,
                         canStartTimer = selectedDateIso == todayIso || block.status == BlockStatus.NOT_STARTED,
                         showReorderControls = localBlocks.size > 1,
                         dragHandleModifier = dragHandleModifier,
                         onStartTimer = {
-                            if (!hasNotifPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            if (!reliabilityStatus.hasNotificationsPermission && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                 notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                             }
                             onStartTimer(block.id)
@@ -639,6 +764,7 @@ fun HomeScreen(
             dateIso = selectedDateIso,
             existingBlocks = blocks,
             subjects = subjects,
+            existingTopics = existingTopics,
             defaultStartMinute = settings.studyDayStartMinute,
             editingBlock = editingBlock,
             onDismiss = {
